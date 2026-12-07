@@ -1,0 +1,38 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Node
+node_modules/
+dist/
+.vite/
+
+# IDE
+.idea/
+.vscode/
+
+# Logs and local databases
+*.log
+*.db
+*.sqlite3
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Backups
+backups/
+
+# Данные ботов (QR-код, корзины)
+data/*
+!data/bots/
+data/bots/*
+!data/bots/README.txt

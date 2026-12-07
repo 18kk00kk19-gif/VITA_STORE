@@ -1,0 +1,38 @@
+# {$DOMAIN} берётся из переменной окружения (корневой .env).
+# Caddy сам получает и продлевает сертификат Let's Encrypt.
+{$DOMAIN} {
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+
+	# Версионированные файлы Vite кэшируем надолго, остальное (index.html) — нет:
+	# так Telegram всегда получит свежую версию приложения после обновления.
+	@assets path /assets/* /admin/assets/*
+	header @assets Cache-Control "public, max-age=31536000, immutable"
+
+	@dynamic not path /assets/* /admin/assets/*
+	header @dynamic Cache-Control "no-cache"
+
+	redir /admin /admin/ permanent
+
+	handle /api/* {
+		reverse_proxy backend:8000
+	}
+
+	handle /admin/* {
+		root * /srv/admin
+		uri strip_prefix /admin
+		try_files {path} /index.html
+		file_server
+	}
+
+	handle {
+		root * /srv/app
+		try_files {path} /index.html
+		file_server
+	}
+}

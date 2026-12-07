@@ -1,0 +1,96 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: vita_store_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: vita_store
+      POSTGRES_USER: vita_user
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in root .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vita_user -d vita_store"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build: ./backend
+    container_name: vita_store_backend
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env
+    environment:
+      # На сервере всегда production: без слабых секретов и без публичной документации API.
+      APP_ENV: production
+      # Пароль берём из корневого .env, чтобы не дублировать его в двух файлах.
+      DATABASE_URL: postgresql+psycopg://vita_user:${POSTGRES_PASSWORD}@db:5432/vita_store
+    depends_on:
+      db:
+        condition: service_healthy
+    # Наружу не публикуется: доступ только через web (Caddy) внутри сети Docker.
+    expose:
+      - "8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  vk_bot:
+    build: ./bots
+    container_name: vita_store_vk_bot
+    restart: unless-stopped
+    command: ["python", "main.py"]
+    env_file:
+      - ./backend/.env
+    environment:
+      BACKEND_URL: http://backend:8000/api/v1
+      DATA_DIR: /data
+    volumes:
+      - ./data/bots:/data    # здесь лежат qr-code.png и локальные корзины
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  tg_bot:
+    build: ./bots
+    container_name: vita_store_tg_bot
+    restart: unless-stopped
+    command: ["python", "tg_bot.py"]
+    env_file:
+      - ./backend/.env
+    environment:
+      BACKEND_URL: http://backend:8000/api/v1
+      DATA_DIR: /data
+    volumes:
+      - ./data/bots:/data
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  web:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.web
+    container_name: vita_store_web
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN in root .env}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  caddy_data:
+  caddy_config:

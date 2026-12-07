@@ -1,0 +1,23 @@
+# Сборка Mini App и админки, затем раздача через Caddy (с автоматическим HTTPS).
+
+FROM node:22-alpine AS build-app
+WORKDIR /src
+COPY telegram_mini_app/package.json telegram_mini_app/package-lock.json ./
+RUN npm ci
+COPY telegram_mini_app/ ./
+# API на том же домене: относительный адрес, CORS не нужен.
+ENV VITE_API_URL=/api/v1
+RUN npm run build
+
+FROM node:22-alpine AS build-admin
+WORKDIR /src
+COPY VITA_STORE_web_admin/package.json VITA_STORE_web_admin/package-lock.json ./
+RUN npm ci
+COPY VITA_STORE_web_admin/ ./
+ENV VITE_API_URL=/api/v1
+RUN npm run build
+
+FROM caddy:2-alpine
+COPY --from=build-app /src/dist /srv/app
+COPY --from=build-admin /src/dist /srv/admin
+COPY deploy/Caddyfile /etc/caddy/Caddyfile

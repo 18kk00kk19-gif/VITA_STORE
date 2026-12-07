@@ -1,0 +1,8 @@
+**/node_modules
+**/dist
+**/.git
+**/.env
+**/__pycache__
+**/*.db
+**/*.sqlite3
+.idea

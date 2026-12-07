@@ -1,0 +1,73 @@
+/* Раздел «Заказы» и статусы публикации товаров */
+.status-new { background: #fff3dc; color: #a2701b; }
+.status-progress { background: #e6eefb; color: #3a64a8; }
+.status-warn { background: #fdecec; color: #b94d4d; }
+
+.orders-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 24px 16px;
+}
+
+.orders-filter {
+  padding: 7px 14px;
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.orders-filter.active {
+  background: var(--green);
+  border-color: var(--green);
+  color: #fff;
+}
+
+.order-muted { color: var(--muted); font-size: 12px; }
+
+.order-details-row td { background: #fafbf7; }
+
+.order-details {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 24px;
+  padding: 8px 4px;
+}
+
+.order-details h4 { margin: 0 0 8px; font-size: 13px; color: var(--green-dark); }
+.order-details p { margin: 4px 0; font-size: 13px; }
+
+.publish-box { display: grid; gap: 12px; }
+
+.check-row {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.check-row input { width: auto; margin-top: 3px; }
+.check-row small { display: block; color: var(--muted); font-size: 11px; margin-top: 2px; }
+
+.alert-ok {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  margin-bottom: 16px;
+  color: #2f5a3a;
+  background: #eaf4e9;
+  border: 1px solid #cfe5cd;
+  border-radius: 12px;
+  font-size: 14px;
+}
+
+.vk-error { display: grid; gap: 4px; max-width: 220px; }
+.vk-error small { color: #b94d4d; font-size: 11px; line-height: 1.35; }
+.vk-retry { margin-top: 6px; padding: 5px 10px; font-size: 12px; }

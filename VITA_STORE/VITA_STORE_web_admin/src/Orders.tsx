@@ -1,0 +1,302 @@
+import { Fragment, useCallback, useEffect, useState } from "react";
+import { ChevronDown, ChevronRight, Search } from "lucide-react";
+
+import { getOrders, updateOrderStatus } from "./api";
+import type { Order, OrderStatus } from "./api";
+
+const STATUS_LABELS: Record<OrderStatus, string> = {
+  pending: "Новый",
+  confirmed: "Подтверждён",
+  shipped: "Отправлен",
+  delivered: "Доставлен",
+  cancelled: "Отменён",
+};
+
+// Какие действия доступны из каждого статуса (совпадает с правилами на сервере).
+const NEXT_ACTIONS: Record<OrderStatus, { label: string; to: OrderStatus }[]> = {
+  pending: [
+    { label: "Подтвердить", to: "confirmed" },
+    { label: "Отменить", to: "cancelled" },
+  ],
+  confirmed: [
+    { label: "Отправлен", to: "shipped" },
+    { label: "Отменить", to: "cancelled" },
+  ],
+  shipped: [
+    { label: "Доставлен", to: "delivered" },
+    { label: "Отменить", to: "cancelled" },
+  ],
+  delivered: [],
+  cancelled: [{ label: "Вернуть в работу", to: "pending" }],
+};
+
+const DELIVERY_LABELS: Record<string, string> = {
+  courier: "Курьер",
+  pickup: "Самовывоз",
+  post: "Почта",
+};
+
+const PAYMENT_LABELS: Record<string, string> = {
+  online: "Онлайн",
+  transfer: "Перевод",
+};
+
+const SOURCE_LABELS: Record<string, string> = {
+  telegram_mini_app: "Telegram Mini App",
+  telegram_bot: "Telegram-бот",
+  vk_bot: "ВК-бот",
+  web_admin: "Админ-панель",
+};
+
+function contactLine(order: Order) {
+  if (order.vk_user_id) return `vk.com/id${order.vk_user_id}`;
+  if (order.telegram_username) return `@${order.telegram_username}`;
+  return "";
+}
+
+const FILTERS: { value: OrderStatus | ""; label: string }[] = [
+  { value: "", label: "Все" },
+  { value: "pending", label: "Новые" },
+  { value: "confirmed", label: "Подтверждённые" },
+  { value: "shipped", label: "Отправленные" },
+  { value: "delivered", label: "Доставленные" },
+  { value: "cancelled", label: "Отменённые" },
+];
+
+function money(value: string | number, currency = "RUB") {
+  return new Intl.NumberFormat("ru-RU", {
+    style: "currency",
+    currency,
+    maximumFractionDigits: 2,
+  }).format(Number(value));
+}
+
+function formatDate(value: string | null) {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  return date.toLocaleString("ru-RU", {
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function statusClass(status: OrderStatus) {
+  if (status === "delivered") return "status status-active";
+  if (status === "cancelled") return "status status-demo";
+  if (status === "pending") return "status status-new";
+  return "status status-progress";
+}
+
+interface OrdersProps {
+  onError: (message: string) => void;
+  onChanged?: () => void;
+}
+
+export default function Orders({ onError, onChanged }: OrdersProps) {
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [filter, setFilter] = useState<OrderStatus | "">("");
+  const [query, setQuery] = useState("");
+  const [search, setSearch] = useState("");
+  const [openId, setOpenId] = useState<number | null>(null);
+  const [busyId, setBusyId] = useState<number | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      setOrders(await getOrders({ status: filter, q: search }));
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "Не удалось загрузить заказы");
+    } finally {
+      setLoading(false);
+    }
+  }, [filter, search, onError]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  // Поиск запускается с небольшой задержкой после ввода.
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSearch(query), 350);
+    return () => window.clearTimeout(timer);
+  }, [query]);
+
+  async function changeStatus(order: Order, to: OrderStatus) {
+    if (to === "cancelled" && !window.confirm(`Отменить заказ №${order.id}? Покупатель получит уведомление.`)) {
+      return;
+    }
+
+    setBusyId(order.id);
+    try {
+      const updated = await updateOrderStatus(order.id, to);
+      setOrders((old) => old.map((item) => (item.id === updated.id ? updated : item)));
+      onChanged?.();
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "Не удалось изменить статус");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  return (
+    <section className="panel">
+      <div className="panel-toolbar">
+        <div>
+          <h2>Заказы</h2>
+          <p>Покупатель получает уведомление в Telegram при смене статуса</p>
+        </div>
+
+        <div className="search-box">
+          <Search size={17} />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Номер, имя, телефон, @username"
+          />
+        </div>
+      </div>
+
+      <div className="orders-filters">
+        {FILTERS.map((item) => (
+          <button
+            key={item.value || "all"}
+            className={`orders-filter ${filter === item.value ? "active" : ""}`}
+            onClick={() => setFilter(item.value)}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+
+      {loading ? (
+        <div className="empty-state">Загружаем заказы…</div>
+      ) : (
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th></th>
+                <th>ЗАКАЗ</th>
+                <th>ПОКУПАТЕЛЬ</th>
+                <th>СУММА</th>
+                <th>СТАТУС</th>
+                <th>ДЕЙСТВИЯ</th>
+              </tr>
+            </thead>
+            <tbody>
+              {orders.map((order) => {
+                const isOpen = openId === order.id;
+                return (
+                  <Fragment key={order.id}>
+                    <tr>
+                      <td>
+                        <button
+                          className="more-btn"
+                          title="Подробнее"
+                          onClick={() => setOpenId(isOpen ? null : order.id)}
+                        >
+                          {isOpen ? <ChevronDown size={17} /> : <ChevronRight size={17} />}
+                        </button>
+                      </td>
+                      <td>
+                        <strong>№{order.id}</strong>
+                        <br />
+                        <span className="order-muted">{formatDate(order.created_at)}</span>
+                      </td>
+                      <td>
+                        <strong>{order.customer_name}</strong>
+                        <br />
+                        <span className="order-muted">
+                          {[order.phone !== "—" ? order.phone : "", contactLine(order)]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </span>
+                      </td>
+                      <td className="price">{money(order.total_amount, order.currency)}</td>
+                      <td>
+                        <span className={statusClass(order.status)}>
+                          {STATUS_LABELS[order.status] ?? order.status}
+                        </span>
+                      </td>
+                      <td>
+                        <div className="heading-actions">
+                          {NEXT_ACTIONS[order.status]?.map((action) => (
+                            <button
+                              key={action.to}
+                              className="btn btn-light"
+                              disabled={busyId === order.id}
+                              onClick={() => void changeStatus(order, action.to)}
+                            >
+                              {action.label}
+                            </button>
+                          ))}
+                        </div>
+                      </td>
+                    </tr>
+
+                    {isOpen && (
+                      <tr className="order-details-row">
+                        <td colSpan={6}>
+                          <div className="order-details">
+                            <div>
+                              <h4>Доставка и оплата</h4>
+                              {order.delivery_method !== "chat" && (
+                                <p>
+                                  {DELIVERY_LABELS[order.delivery_method] ?? order.delivery_method},{" "}
+                                  {order.city}
+                                  {order.address ? `, ${order.address}` : ""}
+                                </p>
+                              )}
+                              <p>
+                                Оплата:{" "}
+                                {order.payment_method === "receipt"
+                                  ? "по чеку (чек у покупателя в чате и у администратора)"
+                                  : (PAYMENT_LABELS[order.payment_method] ?? order.payment_method)}
+                              </p>
+                              <p>Источник: {SOURCE_LABELS[order.source] ?? order.source}</p>
+                              {order.comment && <p>Комментарий: {order.comment}</p>}
+                            </div>
+
+                            <div>
+                              <h4>Состав заказа</h4>
+                              {order.items.map((item) => (
+                                <p key={`${item.product_id}-${item.size ?? ""}`}>
+                                  {item.product_name}
+                                  {item.size ? ` / ${item.size}` : ""} × {item.quantity} —{" "}
+                                  {money(item.line_total, order.currency)}
+                                </p>
+                              ))}
+                            </div>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
+                );
+              })}
+
+              {orders.length === 0 && (
+                <tr>
+                  <td colSpan={6}>
+                    <div className="empty-state">
+                      {search || filter ? "По фильтру заказов нет" : "Заказов пока нет"}
+                    </div>
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <div className="panel-footer">
+        <span>Показано: {orders.length}</span>
+        <span>Источник: VITA STORE API</span>
+      </div>
+    </section>
+  );
+}
