@@ -1,6 +1,6 @@
 from decimal import Decimal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Response, status
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
@@ -9,7 +9,7 @@ from app.core import notify
 from app.core.config import settings
 from app.core.dependencies import require_admin, require_telegram_bot
 from app.db import get_db
-from app.models import Order, OrderItem, Product
+from app.models import Order, OrderItem, OrderReceipt, Product
 from app.services import stock
 from app.schemas.order import (
     ALLOWED_TRANSITIONS,
@@ -21,6 +21,7 @@ from app.schemas.order import (
     OrderStats,
     OrderStatus,
     OrderStatusUpdate,
+    TrackingUpdate,
 )
 
 
@@ -235,6 +236,7 @@ def apply_status(
     db: Session,
     background: BackgroundTasks,
     notify_customer: bool = True,
+    tracking_number: str | None = None,
 ) -> Order:
     # Блокируем заказ: двойное нажатие «Отменить» не вернёт товар на склад дважды.
     db.refresh(order, with_for_update=True)
@@ -258,6 +260,8 @@ def apply_status(
         stock.take(db, order.items)
 
     order.status = new_status
+    if tracking_number:
+        order.tracking_number = tracking_number
     db.commit()
     db.refresh(order)
 
@@ -487,6 +491,36 @@ def get_order(order_id: int, db: Session = Depends(get_db)):
     return order
 
 
+@router.get("/{order_id}/receipt", dependencies=[Depends(require_admin)])
+def get_receipt(order_id: int, db: Session = Depends(get_db)):
+    receipt = db.get(OrderReceipt, order_id)
+    if receipt is None:
+        raise HTTPException(status_code=404, detail="Чек не приложен")
+    return Response(receipt.data, media_type=receipt.media_type, headers={"Cache-Control": "no-store"})
+
+
+@router.put("/{order_id}/tracking", response_model=OrderOut, dependencies=[Depends(require_admin)])
+def set_tracking(
+    order_id: int,
+    data: TrackingUpdate,
+    background: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    order = db.get(Order, order_id)
+    if order is None:
+        raise HTTPException(status_code=404, detail="Заказ не найден")
+
+    changed = order.tracking_number != data.tracking_number
+    order.tracking_number = data.tracking_number
+    db.commit()
+    db.refresh(order)
+
+    # До отправки номер придёт покупателю вместе со статусом «Отправлен».
+    if changed and order.tracking_number and order.status == "shipped":
+        background.add_task(notify.notify_customer_tracking, notify.snapshot_order(order))
+    return order
+
+
 @router.patch(
     "/{order_id}/status",
     response_model=OrderOut,
@@ -502,4 +536,4 @@ def update_order_status(
     if order is None:
         raise HTTPException(status_code=404, detail="Заказ не найден")
 
-    return apply_status(order, data.status, db, background)
+    return apply_status(order, data.status, db, background, tracking_number=data.tracking_number)

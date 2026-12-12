@@ -333,3 +333,44 @@
 .add-button:disabled,
 .stepper button:disabled,
 .primary-button:disabled { opacity: 0.45; }
+
+/* Оплата и действия с заказом */
+.payment-block {
+  display: grid;
+  gap: 10px;
+  width: 100%;
+  margin: 14px 0;
+  padding: 14px;
+  border-radius: 14px;
+  background: #f1f4ea;
+  text-align: left;
+}
+.payment-text { margin: 0; white-space: pre-line; overflow-wrap: anywhere; font-size: 14px; }
+.payment-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: #385b43;
+  font: inherit;
+  font-size: 13px;
+}
+.payment-qr { width: 200px; max-width: 100%; justify-self: center; border-radius: 10px; }
+.payment-block .primary-button { display: flex; align-items: center; justify-content: center; gap: 8px; }
+.payment-done { margin: 12px 0 0; color: #385b43; font-size: 13px; font-weight: 600; }
+.order-tracking { margin: 10px 0 0; font-size: 13px; overflow-wrap: anywhere; user-select: text; }
+.order-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.order-actions button {
+  min-height: 40px;
+  padding: 0 14px;
+  border: 1px solid #d9dfd0;
+  border-radius: 12px;
+  background: #fff;
+  color: #385b43;
+  font: inherit;
+  font-size: 13px;
+}
+.order-actions .danger { color: #a33f3f; }

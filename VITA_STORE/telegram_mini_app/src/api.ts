@@ -72,10 +72,18 @@ export interface Order {
   delivery_method: string;
   payment_method: string;
   status: OrderStatus;
+  tracking_number: string | null;
+  // Не пусто, если чек об оплате уже приложен
+  payment_proof: string | null;
   total_amount: number | string;
   currency: string;
   created_at: string | null;
   items: OrderItem[];
+}
+
+export interface PaymentInfo {
+  text: string;
+  has_qr: boolean;
 }
 
 export interface OrderPayload {
@@ -148,19 +156,23 @@ async function request<T>(
   }
 
   let response: Response;
+  const isForm = options.body instanceof FormData;
 
   try {
     response = await fetch(`${API_URL}${path}`, {
       method: options.method ?? "GET",
       headers: {
-        "Content-Type": "application/json",
+        // Для формы с файлом заголовок с разделителем ставит сам браузер
+        ...(isForm ? {} : { "Content-Type": "application/json" }),
         "X-Telegram-Init-Data": initData,
         ...options.headers,
       },
       body:
         options.body === undefined
           ? undefined
-          : JSON.stringify(options.body),
+          : isForm
+            ? (options.body as FormData)
+            : JSON.stringify(options.body),
     });
   } catch {
     throw new Error("Не удалось подключиться к серверу VITA STORE.");
@@ -170,7 +182,11 @@ async function request<T>(
     throw new Error(await errorMessage(response));
   }
 
-  return response.json() as Promise<T>;
+  return (
+    response.headers.get("Content-Type")?.startsWith("image/")
+      ? response.blob()
+      : response.json()
+  ) as Promise<T>;
 }
 
 const PAGE_SIZE = 100;
@@ -217,6 +233,24 @@ export const telegramApi = {
       body: payload,
       headers: { "X-Idempotency-Key": idempotencyKey },
     });
+  },
+
+  getPayment(): Promise<PaymentInfo> {
+    return request<PaymentInfo>("/telegram/payment");
+  },
+
+  getPaymentQr(): Promise<Blob> {
+    return request<Blob>("/telegram/payment/qr");
+  },
+
+  cancelOrder(id: number): Promise<Order> {
+    return request<Order>(`/telegram/orders/${id}/cancel`, { method: "POST" });
+  },
+
+  uploadReceipt(id: number, file: Blob): Promise<Order> {
+    const body = new FormData();
+    body.append("file", file, "receipt");
+    return request<Order>(`/telegram/orders/${id}/receipt`, { method: "POST", body });
   },
 
   getMyOrders(): Promise<Order[]> {

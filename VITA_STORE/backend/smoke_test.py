@@ -110,7 +110,7 @@ def main() -> int:
 
     # Перехватываем отправку в Telegram.
     sent: list[tuple[str, dict]] = []
-    notify._call = lambda method, payload: sent.append((method, payload))  # type: ignore[assignment]
+    notify._call = lambda method, payload, files=None: sent.append((method, payload))  # type: ignore[assignment]
 
     with SessionLocal() as db:
         db.add(Admin(username="boss", password_hash=hash_password("correct-horse-battery"), role="admin", is_active=True))
@@ -540,6 +540,61 @@ def main() -> int:
     check("короткий пароль отклоняется", change("correct-horse-battery", "short") == 422)
     check("пароль меняется", change("correct-horse-battery", "new-password-123") == 204 and client.post(f"{API}/auth/login", json={"username": "boss", "password": "new-password-123"}).status_code == 200)
     change("new-password-123", "correct-horse-battery")
+
+    print("Оплата, чек, отмена и трек-номер")
+    put_product(stock=5)
+    owner, stranger = make_init_data(8001, "owner"), make_init_data(8002, "other")
+    check("реквизиты пустые по умолчанию", client.get(f"{API}/bot/payment", headers=bot_h).json() == {"text": ""})
+    check("реквизиты меняет только админ", client.put(f"{API}/settings/payment", json={"text": "x"}).status_code == 401)
+    client.put(f"{API}/settings/payment", json={"text": " Карта 1111 "}, headers=admin_h)
+    check("реквизиты видят боты и Mini App", client.get(f"{API}/bot/payment", headers=bot_h).json()["text"] == "Карта 1111" and client.get(f"{API}/telegram/payment", headers=owner).json() == {"text": "Карта 1111", "has_qr": False})
+    check("реквизиты закрыты без входа", client.get(f"{API}/telegram/payment").status_code == 401)
+    client.post(f"{API}/settings/qr", files={"file": ("qr.png", picture(size=(300, 300)))}, headers=admin_h)
+    check("QR виден в Mini App", client.get(f"{API}/telegram/payment/qr", headers=owner).headers["content-type"] == "image/png")
+
+    def mine(order_id, action, headers=owner, **kw):
+        return client.post(f"{API}/telegram/orders/{order_id}/{action}", headers=headers, **kw)
+
+    first = buy(2, "pay-key-1", owner).json()["id"]
+    check("чужой заказ не отменить", mine(first, "cancel", stranger).status_code == 404 and left() == 3)
+    sent.clear()
+    check("покупатель отменяет новый заказ", mine(first, "cancel").json()["status"] == "cancelled" and left() == 5)
+    check("админ узнаёт об отмене", any("отменил заказ" in p.get("text", "") for _, p in sent))
+    check("повторная отмена -> 409", mine(first, "cancel").status_code == 409 and left() == 5)
+
+    second = buy(1, "pay-key-2", owner).json()["id"]
+    photo = lambda: {"files": {"file": ("r.png", picture(size=(400, 600)))}}
+    check("чек к чужому заказу не приложить", mine(second, "receipt", stranger, **photo()).status_code == 404)
+    check("не картинка и не PDF -> 400", mine(second, "receipt", files={"file": ("r.txt", b"hello")}).status_code == 400)
+    sent.clear()
+    check("чек принят", mine(second, "receipt", **photo()).json()["payment_proof"] == "upload")
+    check("чек уходит админам", any(m == "sendPhoto" for m, _ in sent))
+    check("повтор сразу -> 429", mine(second, "receipt", **photo()).status_code == 429)
+    check("админ открывает чек", client.get(f"{API}/orders/{second}/receipt", headers=admin_h).headers["content-type"] == "image/jpeg")
+    check("чек закрыт для всех остальных", client.get(f"{API}/orders/{second}/receipt").status_code == 401 and client.get(f"{API}/orders/{second}/receipt", headers=owner).status_code == 401)
+    check("оплаченный заказ не отменить", mine(second, "cancel").status_code == 409)
+    third = buy(1, "pay-key-3", owner).json()["id"]
+    check("PDF принят", mine(third, "receipt", files={"file": ("r.pdf", b"%PDF-1.4 test")}).status_code == 200 and client.get(f"{API}/orders/{third}/receipt", headers=admin_h).headers["content-type"] == "application/pdf")
+    set_order(third, "confirmed")
+    check("подтверждённый заказ покупатель не отменит", mine(third, "cancel").status_code == 409)
+
+    sent.clear()
+    shipped = client.patch(f"{API}/orders/{third}/status", json={"status": "shipped", "tracking_number": " RA<1> "}, headers=admin_h).json()
+    check("трек-номер приходит при отправке", shipped["tracking_number"] == "RA<1>" and any("RA&lt;1&gt;" in p.get("text", "") for _, p in sent))
+    sent.clear()
+    client.put(f"{API}/orders/{third}/tracking", json={"tracking_number": "RB2"}, headers=admin_h)
+    check("новый трек-номер приходит отдельно", any("RB2" in p.get("text", "") for _, p in sent))
+    check("трек-номер виден покупателю", client.get(f"{API}/telegram/orders", headers=owner).json()[0]["tracking_number"] == "RB2")
+
+    bot_body = {"platform": "vk", "user_id": 8100, "user_name": "С адресом", "payment_proof": "photo-1_1", "items": [{"article": "ST-1", "quantity": 1}]}
+    delivery = {"phone": "+7 900 000 00 00", "city": "Казань", "delivery_method": "post", "address": "Ленина 1"}
+    sent.clear()
+    made = client.post(f"{API}/bot/orders", json=dict(bot_body, delivery=delivery), headers={**bot_h, "X-Idempotency-Key": "bot-deliv-1"}).json()
+    check("бот передаёт телефон и адрес", (made["phone"], made["city"], made["address"], made["delivery_method"]) == ("+7 900 000 00 00", "Казань", "Ленина 1", "post"))
+    check("адрес есть в сообщении админу", any("Ленина 1" in p.get("text", "") and "+7 900" in p.get("text", "") for _, p in sent))
+    check("без адреса доставка не принимается", client.post(f"{API}/bot/orders", json=dict(bot_body, delivery=dict(delivery, address="")), headers={**bot_h, "X-Idempotency-Key": "bot-deliv-2"}).status_code == 422)
+    my = client.get(f"{API}/bot/orders/my?platform=vk&user_id=8100", headers=bot_h).json()
+    check("«Мои заказы» в боте: только свои", [o["id"] for o in my] == [made["id"]])
 
     print("Защита входа")
     for _ in range(8):

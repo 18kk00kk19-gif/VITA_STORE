@@ -2,7 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { ImageUp, LogOut, Trash2 } from "lucide-react";
 
-import { changePassword, deletePaymentQr, getPaymentQr, uploadPaymentQr } from "./api";
+import {
+  changePassword,
+  deletePaymentQr,
+  getPaymentQr,
+  getPaymentText,
+  savePaymentText,
+  uploadPaymentQr,
+} from "./api";
 import type { Admin, VkStatus } from "./api";
 
 interface SettingsPageProps {
@@ -18,6 +25,76 @@ function State({ on, yes, no }: { on: boolean; yes: string; no: string }) {
 }
 
 type Messages = Pick<SettingsPageProps, "onNotice" | "onError">;
+
+function PaymentText({ onNotice, onError }: Messages) {
+  const [text, setText] = useState("");
+  const [saved, setSaved] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    getPaymentText()
+      .then((value) => {
+        if (cancelled) return;
+        setText(value);
+        setSaved(value);
+      })
+      .catch((e) => {
+        if (!cancelled) onError(e instanceof Error ? e.message : "Не удалось загрузить реквизиты");
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [onError]);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    onError("");
+    try {
+      const value = await savePaymentText(text);
+      setText(value);
+      setSaved(value);
+      onNotice("Реквизиты сохранены. Боты покажут их в течение минуты");
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "Не удалось сохранить реквизиты");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <h2>Реквизиты для оплаты</h2>
+      <p className="order-muted">
+        Этот текст видят покупатели в ботах и в приложении. Перед сохранением сверьте номер карты.
+      </p>
+      {saved === "" && (
+        <p className="status status-warn">
+          Не заполнены: боты показывают старые реквизиты из кода, приложение не показывает никаких
+        </p>
+      )}
+      <form className="password-form" onSubmit={submit}>
+        <label>
+          Банк, номер карты или телефона, получатель
+          <textarea
+            id="payment-text"
+            rows={5}
+            maxLength={900}
+            value={text}
+            disabled={saved === null}
+            onChange={(event) => setText(event.target.value)}
+          />
+        </label>
+        <button className="btn btn-primary" disabled={busy || saved === null || text === saved}>
+          {busy ? "Сохраняем…" : "Сохранить реквизиты"}
+        </button>
+      </form>
+    </>
+  );
+}
 
 function PaymentQr({ onNotice, onError }: Messages) {
   const inputRef = useRef<HTMLInputElement>(null);
@@ -67,8 +144,7 @@ function PaymentQr({ onNotice, onError }: Messages) {
     <>
       <h2>QR-код для оплаты через СБП</h2>
       <p className="order-muted">
-        Боты в Telegram и ВК показывают его покупателю при оплате. Проверьте код своим банком перед
-        загрузкой.
+        Его видят покупатели в ботах и в приложении. Проверьте код своим банком перед загрузкой.
       </p>
 
       {preview && <img className="qr-preview" src={preview} alt="QR-код для оплаты" />}
@@ -186,6 +262,10 @@ function PasswordForm({ onNotice, onError }: Messages) {
 export default function SettingsPage({ admin, vkStatus, onLogout, onNotice, onError }: SettingsPageProps) {
   return (
     <div className="settings-grid">
+      <section className="panel settings-panel">
+        <PaymentText onNotice={onNotice} onError={onError} />
+      </section>
+
       <section className="panel settings-panel">
         <PaymentQr onNotice={onNotice} onError={onError} />
       </section>

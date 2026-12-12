@@ -25,7 +25,7 @@ DELIVERY_LABELS = {"courier": "Курьер", "pickup": "Самовывоз", "p
 PAYMENT_LABELS = {"online": "Онлайн", "transfer": "Перевод"}
 
 
-def _call(method: str, payload: dict) -> None:
+def _call(method: str, payload: dict, files: dict | None = None) -> None:
     token = settings.telegram_bot_token
     if not token:
         return
@@ -38,7 +38,8 @@ def _call(method: str, payload: dict) -> None:
         try:
             response = requests.post(
                 f"https://api.telegram.org/bot{token}/{method}",
-                json=payload,
+                # Файл отправляется формой, всё остальное — как JSON
+                **({"data": payload, "files": files} if files else {"json": payload}),
                 proxies={"https": proxy} if proxy else None,
                 timeout=15,
             )
@@ -65,6 +66,25 @@ def send_message(chat_id: int, text: str, reply_markup: dict | None = None) -> N
     if reply_markup:
         payload["reply_markup"] = reply_markup
     _call("sendMessage", payload)
+
+
+def notify_admins_receipt(order: dict, media_type: str, data: bytes) -> None:
+    """Чек, который покупатель приложил к заказу в Mini App."""
+    is_pdf = media_type == "application/pdf"
+    for chat_id in settings.admin_chat_id_list:
+        _call(
+            "sendDocument" if is_pdf else "sendPhoto",
+            {
+                "chat_id": chat_id,
+                "caption": f"💳 Чек по заказу №{order['id']} на {order['total_amount']} ₽ — {order['customer_name']}",
+            },
+            {"document": ("receipt.pdf", data, media_type)} if is_pdf else {"photo": ("receipt.jpg", data, media_type)},
+        )
+
+
+def notify_admins_cancelled(order: dict) -> None:
+    for chat_id in settings.admin_chat_id_list:
+        send_message(chat_id, f"❌ Покупатель {html.escape(order['customer_name'])} отменил заказ №{order['id']}.")
 
 
 def send_vk_message(user_id: int, text: str) -> None:
@@ -113,6 +133,7 @@ def snapshot_order(order) -> dict:
         "telegram_user_id": order.telegram_user_id,
         "telegram_username": order.telegram_username,
         "vk_user_id": order.vk_user_id,
+        "tracking_number": order.tracking_number,
         "source": order.source,
         "items": [
             {
@@ -158,7 +179,7 @@ def notify_admins_new_order(order: dict) -> None:
         f"🆕 <b>Новый заказ №{order['id']}</b> · {SOURCE_LABELS.get(order['source'], order['source'])}",
         f"Покупатель: {html.escape(order['customer_name'])} ({contact})",
     ]
-    if order["source"] in ("telegram_mini_app", "web_admin"):
+    if order["delivery_method"] != "chat":  # «chat» — старые заказы ботов без адреса
         lines.append(f"Телефон: {html.escape(order['phone'])}")
         lines.append(
             f"Доставка: {DELIVERY_LABELS.get(order['delivery_method'], order['delivery_method'])}, "
@@ -195,7 +216,7 @@ def notify_customer_order_created(order: dict) -> None:
         order["telegram_user_id"],
         f"✅ <b>Заказ №{order['id']} принят</b>\n\n{_items_text(order)}\n\n"
         f"<b>Итого: {order['total_amount']} ₽</b>\n\n"
-        "Мы свяжемся с вами для подтверждения. Статус заказа виден в разделе «Заказы».",
+        "Статус заказа и оплата — в разделе «Заказы» приложения.",
     )
 
 
@@ -210,7 +231,18 @@ def notify_customer_status(order: dict) -> None:
     }
     text = f"📦 Заказ №{order['id']} {texts.get(status, STATUS_LABELS.get(status, status))}."
 
+    if status == "shipped" and order["tracking_number"]:
+        text += f"\nТрек-номер: {order['tracking_number']}"
+
+    _send_customer(order, text)
+
+
+def notify_customer_tracking(order: dict) -> None:
+    _send_customer(order, f"📦 Заказ №{order['id']}: трек-номер {order['tracking_number']}")
+
+
+def _send_customer(order: dict, text: str) -> None:
     if order["telegram_user_id"]:
-        send_message(order["telegram_user_id"], text)
+        send_message(order["telegram_user_id"], html.escape(text))
     elif order["vk_user_id"]:
         send_vk_message(order["vk_user_id"], text)

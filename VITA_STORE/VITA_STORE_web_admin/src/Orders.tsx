@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Search } from "lucide-react";
 
-import { getOrders, updateOrderStatus } from "./api";
+import { getOrders, getReceipt, updateOrderStatus, updateTracking } from "./api";
 import type { Order, OrderStatus } from "./api";
 
 const STATUS_LABELS: Record<OrderStatus, string> = {
@@ -170,15 +170,54 @@ export default function Orders({ refreshKey, initialQuery = "", onError, onChang
       return;
     }
 
+    let tracking = "";
+    if (to === "shipped" && order.delivery_method !== "pickup") {
+      const answer = window.prompt(
+        "Трек-номер для покупателя. Если его нет, оставьте поле пустым.",
+        order.tracking_number ?? ""
+      );
+      if (answer === null) return;
+      tracking = answer.trim();
+    }
+
     setBusyId(order.id);
     try {
-      const updated = await updateOrderStatus(order.id, to);
+      const updated = await updateOrderStatus(order.id, to, tracking);
       setOrders((old) => old.map((item) => (item.id === updated.id ? updated : item)));
       onChanged?.();
     } catch (e) {
       onError(e instanceof Error ? e.message : "Не удалось изменить статус");
     } finally {
       setBusyId(null);
+    }
+  }
+
+  async function editTracking(order: Order) {
+    const answer = window.prompt("Трек-номер", order.tracking_number ?? "");
+    if (answer === null || answer.trim() === (order.tracking_number ?? "")) return;
+
+    setBusyId(order.id);
+    try {
+      const updated = await updateTracking(order.id, answer.trim());
+      setOrders((old) => old.map((item) => (item.id === updated.id ? updated : item)));
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "Не удалось сохранить трек-номер");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function openReceipt(order: Order) {
+    // Вкладку открываем сразу по нажатию: после загрузки браузер счёл бы её всплывающей рекламой.
+    const tab = window.open("", "_blank");
+    try {
+      const url = URL.createObjectURL(await getReceipt(order.id));
+      if (tab) tab.location.href = url;
+      else window.location.href = url;
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (e) {
+      tab?.close();
+      onError(e instanceof Error ? e.message : "Не удалось открыть чек");
     }
   }
 
@@ -261,6 +300,12 @@ export default function Orders({ refreshKey, initialQuery = "", onError, onChang
                         <span className={statusClass(order.status)}>
                           {STATUS_LABELS[order.status] ?? order.status}
                         </span>
+                        {order.payment_proof && (
+                          <>
+                            <br />
+                            <span className="order-muted">есть чек</span>
+                          </>
+                        )}
                       </td>
                       <td>
                         <div className="heading-actions">
@@ -297,6 +342,26 @@ export default function Orders({ refreshKey, initialQuery = "", onError, onChang
                                   ? "по чеку (чек у покупателя в чате и у администратора)"
                                   : (PAYMENT_LABELS[order.payment_method] ?? order.payment_method)}
                               </p>
+                              {order.payment_proof === "upload" && (
+                                <button
+                                  className="btn btn-light"
+                                  onClick={() => void openReceipt(order)}
+                                >
+                                  Открыть чек
+                                </button>
+                              )}
+                              {order.delivery_method !== "pickup" && (
+                                <p>
+                                  Трек-номер: {order.tracking_number || "не указан"}{" "}
+                                  <button
+                                    className="link-button"
+                                    disabled={busyId === order.id}
+                                    onClick={() => void editTracking(order)}
+                                  >
+                                    {order.tracking_number ? "Изменить" : "Добавить"}
+                                  </button>
+                                </p>
+                              )}
                               <p>Источник: {SOURCE_LABELS[order.source] ?? order.source}</p>
                               {order.comment && <p>Комментарий: {order.comment}</p>}
                             </div>

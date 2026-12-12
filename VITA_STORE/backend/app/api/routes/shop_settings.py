@@ -1,22 +1,42 @@
-"""Настройки магазина из админ-панели: QR-код СБП, который боты показывают при оплате."""
+"""Настройки магазина из админ-панели: реквизиты и QR-код СБП для оплаты."""
 
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
 
-from app.core.config import settings
 from app.core.dependencies import require_admin
+from app.db import get_db
 from app.services import images
+from app.services import shop_settings as store
 
 router = APIRouter(prefix="/settings", tags=["Settings"], dependencies=[Depends(require_admin)])
 
 
+class PaymentText(BaseModel):
+    # Подпись к фото в Telegram ограничена 1024 символами
+    text: str = Field(default="", max_length=900)
+
+
+@router.get("/payment", response_model=PaymentText)
+def get_payment(db: Session = Depends(get_db)):
+    return PaymentText(text=store.get_value(db, store.PAYMENT_TEXT))
+
+
+@router.put("/payment", response_model=PaymentText)
+def save_payment(data: PaymentText, db: Session = Depends(get_db)):
+    text = data.text.strip()
+    store.set_value(db, store.PAYMENT_TEXT, text)
+    return PaymentText(text=text)
+
+
 def qr_path() -> Path:
-    # Эту же папку боты видят как /data и берут из неё qr-code.png.
-    if not settings.bots_data_dir:
+    path = store.qr_path()
+    if path is None:
         raise HTTPException(status_code=503, detail="Папка ботов не подключена к серверу")
-    return Path(settings.bots_data_dir) / "qr-code.png"
+    return path
 
 
 @router.get("/qr")

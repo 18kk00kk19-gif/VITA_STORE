@@ -26,6 +26,15 @@ ALLOWED_TRANSITIONS: dict[str, set[str]] = {
 }
 
 
+def clean_phone(value: str) -> str:
+    value = value.strip()
+    if not re.fullmatch(r"[0-9+()\-\s]+", value):
+        raise ValueError("Телефон может содержать только цифры, +, -, скобки и пробелы")
+    if len(re.sub(r"\D", "", value)) < 10:
+        raise ValueError("Укажите телефон полностью, не менее 10 цифр")
+    return value
+
+
 class OrderItemCreate(BaseModel):
     product_id: int
     quantity: int = Field(ge=1, le=50)
@@ -65,12 +74,7 @@ class OrderCreate(BaseModel):
     @field_validator("phone")
     @classmethod
     def check_phone(cls, value: str) -> str:
-        value = value.strip()
-        if not re.fullmatch(r"[0-9+()\-\s]+", value):
-            raise ValueError("Телефон может содержать только цифры, +, -, скобки и пробелы")
-        if len(re.sub(r"\D", "", value)) < 10:
-            raise ValueError("Укажите телефон полностью, не менее 10 цифр")
-        return value
+        return clean_phone(value)
 
     @field_validator("address", "comment")
     @classmethod
@@ -114,6 +118,26 @@ class BotOrderItem(BaseModel):
     quantity: int = Field(ge=1, le=99)
 
 
+class BotDelivery(BaseModel):
+    """Данные доставки, которые бот спрашивает перед оплатой."""
+
+    phone: str = Field(max_length=40)
+    city: str = Field(min_length=2, max_length=100)
+    delivery_method: Literal["courier", "pickup", "post"]
+    address: str | None = Field(default=None, max_length=300)
+
+    @field_validator("phone")
+    @classmethod
+    def check_phone(cls, value: str) -> str:
+        return clean_phone(value)
+
+    @model_validator(mode="after")
+    def address_required(self):
+        if self.delivery_method != "pickup" and not (self.address or "").strip():
+            raise ValueError("Укажите адрес доставки")
+        return self
+
+
 class BotOrderCreate(BaseModel):
     """Заказ из чат-бота (ВК или Telegram): покупатель, чек и список позиций."""
 
@@ -122,11 +146,33 @@ class BotOrderCreate(BaseModel):
     user_name: str = Field(min_length=1, max_length=120)
     username: str | None = Field(default=None, max_length=80)
     payment_proof: str | None = Field(default=None, max_length=300)
+    # Пусто, если заказ начат в боте до появления этого шага
+    delivery: BotDelivery | None = None
     items: list[BotOrderItem] = Field(min_length=1, max_length=50)
+
+
+def clean_tracking(value: str | None) -> str | None:
+    return (value or "").strip() or None
+
+
+class TrackingUpdate(BaseModel):
+    tracking_number: str | None = Field(default=None, max_length=100)
+
+    @field_validator("tracking_number")
+    @classmethod
+    def clean(cls, value: str | None) -> str | None:
+        return clean_tracking(value)
 
 
 class OrderStatusUpdate(BaseModel):
     status: OrderStatus
+    # Трек-номер можно указать сразу при отправке
+    tracking_number: str | None = Field(default=None, max_length=100)
+
+    @field_validator("tracking_number")
+    @classmethod
+    def clean(cls, value: str | None) -> str | None:
+        return clean_tracking(value)
 
 
 class BotOrderStatusUpdate(BaseModel):
@@ -164,6 +210,7 @@ class OrderOut(BaseModel):
     telegram_username: str | None = None
     vk_user_id: int | None = None
     payment_proof: str | None = None
+    tracking_number: str | None = None
 
     delivery_method: str
     payment_method: str

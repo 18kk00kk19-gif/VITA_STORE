@@ -14,10 +14,12 @@ from vk_api.bot_longpoll import VkBotEventType, VkBotLongPoll
 from vk_api.upload import VkUpload
 from vk_api.utils import get_random_id
 
+import delivery
 from database import (
     STATUS_DELIVERED,
     add_to_cart, checkout_cart, clear_cart, get_all_products, get_cart, get_order,
     get_order_items, get_order_total, get_orders_for_export, get_processing_orders, get_product,
+    cart_stock_problem, get_my_orders_text, get_order_delivery,
     get_product_by_vk_id, get_product_sizes, init_db, is_real_article, load_all_states, remove_cart_item, save_state,
     set_status, update_cart_quantity, update_cart_size, ShopError,
 )
@@ -25,7 +27,7 @@ from keyboards import (
     get_admin_keyboard, get_cart_edit_keyboard, get_cart_keyboard, get_item_input_keyboard,
     get_main_keyboard, get_market_confirm_keyboard,
     get_number_keyboard, get_order_pick_keyboard, get_payment_confirmation_keyboard,
-    get_payment_keyboard,
+    get_delivery_keyboard, get_payment_keyboard,
     get_size_keyboard,
 )
 
@@ -75,7 +77,7 @@ auth = vk_api.VkApi(token=GROUP_TOKEN)          # для сообщений
 upload = VkUpload(auth)
 longpoll = VkBotLongPoll(auth, group_id=GROUP_ID)
 
-from payment import REQUISITES_TEXT, SBP_TEXT  # noqa: E402  (реквизиты общие с Telegram-ботом)
+from payment import SBP_TEXT, requisites_text  # noqa: E402  (реквизиты общие с Telegram-ботом)
 
 # Состояние диалогов (хранится в памяти, при перезапуске бота сбрасывается)
 user_screen = {}      # user_id -> название экрана
@@ -106,7 +108,7 @@ INVALID_ACTION_MESSAGES = {
     'cart_change_qty': f'Сейчас нужно указать новое количество — целое число от 1 до {MAX_QTY}. Либо нажмите «Отмена».',
     'cart_resize_num': 'Сейчас нужно выбрать номер товара, у которого есть размер. Нажмите кнопку с номером или «Отмена».',
     'cart_resize_new': f'Сейчас нужно написать новый размер (не более {MAX_SIZE_LEN} символов). Либо нажмите «Отмена».',
-    'payment_choice': 'Выберите один из предложенных способов оплаты: «Оплатить по реквизитам» или «Оплатить через СБП». Для выхода нажмите «Назад в меню».',
+    'payment_choice': 'Выберите один из предложенных способов оплаты: «Оплатить по реквизитам» или «Оплатить через СБП». Адрес меняет кнопка «Изменить доставку». Для выхода нажмите «Назад в меню».',
     'payment_waiting_receipt': 'Ожидаю подтверждение оплаты. Нажмите «Я оплатил(а)», если уже оплатили, или «Отмена», чтобы вернуться в меню.',
     'market_confirm': 'Чтобы продолжить, нажмите «В корзину» под карточкой товара или «Отмена».',
 }
@@ -141,6 +143,8 @@ def keyboard_for_screen(user_id, screen):
         return get_size_keyboard(sizes) if sizes else get_item_input_keyboard()
     if screen in ('cart_quantity', 'cart_change_qty'):
         return get_item_input_keyboard()
+    if screen == 'delivery':
+        return delivery_keyboard(user_id)
     if screen == 'market_confirm':
         pending = pending_market.get(user_id)
         if pending:
@@ -389,14 +393,64 @@ def handle_add_market_to_cart(sender, article):
 
 # ------------------------------------------------------------------ оплата и заказ
 
+def delivery_keyboard(sender):
+    field = delivery.next_step(temp_item.get(sender) or {})
+    return get_delivery_keyboard() if field == 'delivery_method' else get_item_input_keyboard()
+
+
+def ask_delivery(sender, draft, error=None):
+    """Задаёт следующий вопрос о доставке. Ответы копятся в temp_item."""
+    user_screen[sender] = 'delivery'
+    temp_item[sender] = draft
+    text = delivery.question(delivery.next_step(draft))
+    write_massage(sender, f'⚠️ {error}\n\n{text}' if error else text, delivery_keyboard(sender))
+
+
+def handle_delivery(sender, text):
+    if text == 'Отмена':
+        go_main_menu(sender, 'Оформление отменено. Корзина сохранена.\nГлавное меню:')
+        return
+
+    draft = temp_item.get(sender) or {}
+    field = delivery.next_step(draft)
+
+    if field == 'delivery_method':
+        value = next((key for key, label in delivery.METHODS.items() if label.casefold() == text.casefold()), None)
+        error = None if value else 'Выберите способ кнопкой.'
+    else:
+        value, error = delivery.check(field, text)
+
+    if error:
+        ask_delivery(sender, draft, error)
+        return
+
+    draft[field] = value
+    if delivery.next_step(draft):
+        ask_delivery(sender, draft)
+        return
+
+    delivery.save(sender, 'vk', draft)
+    temp_item.pop(sender, None)
+    start_payment(sender)
+
+
 def start_payment(sender):
     text, _ = format_cart_text(sender)
     if text is None:
         write_massage(sender, 'Корзина пуста — сначала добавьте товары.', get_main_keyboard())
         return
+    problem = cart_stock_problem(sender)
+    if problem:
+        user_screen[sender] = 'cart'
+        write_massage(sender, f'{text}\n\n⚠️ {problem}', get_cart_keyboard())
+        return
+    profile = delivery.load(sender, 'vk')
+    if not profile:
+        ask_delivery(sender, {})
+        return
     user_screen[sender] = 'payment_choice'
-    write_massage(sender, text)
-    write_massage(sender, 'Выберите удобный способ оплаты:', get_payment_keyboard())
+    write_massage(sender, f'{text}\n\n{delivery.summary(profile)}')
+    write_massage(sender, 'Если всё верно, выберите способ оплаты:', get_payment_keyboard())
 
 
 def extract_receipt_photo(attachments):
@@ -452,7 +506,7 @@ def handle_receipt(sender, text, attachments):
     write_massage(
         sender,
         f'✅ Чек получен! Заказ №{order_id} на сумму {get_order_total(order_id)} ₽ '
-        f'отправлен на проверку.\nСпасибо за заказ! Мы сообщим, когда он будет доставлен.',
+        f'отправлен на проверку.\nСпасибо за заказ! Мы напишем, когда его статус изменится.',
         get_main_keyboard()
     )
     notify_admin_new_order(order_id, photo_attachment)
@@ -473,11 +527,13 @@ def notify_admin_new_order(order_id, photo_attachment=None):
     order = get_order(order_id)
     items = get_order_items(order_id)
     lines = '\n'.join('• ' + order_item_text(i, with_price=True) for i in items)
+    delivery_text = get_order_delivery(order_id)
     text = (
         f'🆕 Заказ №{order_id} сформирован\n'
         f'Покупатель: {order["user_name"]}\n'
         f'Страница: https://vk.com/id{order["user_id"]}\n\n'
         f'Товары:\n{lines}\n\n'
+        f'{delivery_text + chr(10) if delivery_text else ""}'
         f'Сумма: {get_order_total(order_id)} ₽\n'
         f'Статус: {order["status"]}\n\n'
         f'Когда заказ доставят, отправьте: /delivered {order_id}'
@@ -858,6 +914,16 @@ def process_message(message):
         start_payment(sender)
         return
 
+    if text == 'Мои заказы':
+        reset_state(sender)
+        write_massage(sender, get_my_orders_text(sender), get_main_keyboard())
+        return
+
+    # --- Телефон и адрес перед оплатой ---
+    if screen == 'delivery':
+        handle_delivery(sender, text)
+        return
+
     # --- Меню корзины ---
     if screen == 'cart':
         if text == 'Добавить товар':   # кнопка из старой клавиатуры
@@ -879,12 +945,16 @@ def process_message(message):
     # --- Выбор способа оплаты ---
     if screen == 'payment_choice':
         if text == 'Оплатить по реквизитам':
+            requisites = requisites_text()
             user_screen[sender] = 'payment_waiting_receipt'
-            write_massage(sender, REQUISITES_TEXT, get_payment_confirmation_keyboard())
+            write_massage(sender, requisites, get_payment_confirmation_keyboard())
             return
         if text == 'Оплатить через СБП':
             user_screen[sender] = 'payment_waiting_receipt'
             write_massage_with_photo(sender, SBP_TEXT, QR_PATH, get_payment_confirmation_keyboard())
+            return
+        if text == 'Изменить доставку':
+            ask_delivery(sender, {})
             return
         if text == 'Назад в меню':
             go_main_menu(sender)

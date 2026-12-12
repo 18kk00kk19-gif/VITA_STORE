@@ -8,6 +8,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Integer,
+    LargeBinary,
     Numeric,
     String,
     UniqueConstraint,
@@ -82,10 +83,13 @@ class Order(Base):
     telegram_username: Mapped[str | None] = mapped_column(String(80), nullable=True)
     # Покупатель из ВК (заказы через ВК-бота)
     vk_user_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, index=True)
-    # Чек об оплате: «photo<owner>_<id>» из ВК, «photo:<file_id>» / «doc:<file_id>» из Telegram
+    # Чек об оплате: «photo<owner>_<id>» из ВК, «photo:<file_id>» / «doc:<file_id>» из Telegram,
+    # «upload» — загружен из Mini App и лежит в order_receipts
     payment_proof: Mapped[str | None] = mapped_column(String(300), nullable=True)
     address: Mapped[str | None] = mapped_column(String(300), nullable=True)
     comment: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
+    tracking_number: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
     total_amount: Mapped[Decimal] = mapped_column(Numeric(10, 2))
     currency: Mapped[str] = mapped_column(String(3), default="RUB")
@@ -123,3 +127,16 @@ class OrderItem(Base):
     stock_taken: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
     order: Mapped[Order] = relationship(back_populates="items")
+
+
+class OrderReceipt(Base):
+    """Чек из Mini App. Хранится в базе, а не среди фото товаров: те открыты всем по ссылке."""
+
+    __tablename__ = "order_receipts"
+
+    order_id: Mapped[int] = mapped_column(
+        ForeignKey("orders.id", ondelete="CASCADE"), primary_key=True, autoincrement=False
+    )
+    media_type: Mapped[str] = mapped_column(String(50))
+    data: Mapped[bytes] = mapped_column(LargeBinary)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

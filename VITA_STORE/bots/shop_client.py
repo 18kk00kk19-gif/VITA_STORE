@@ -155,6 +155,11 @@ def order_view(order):
         'payment_photo': order.get('payment_proof'),
         'total': money(order['total_amount']),
         'source': order.get('source'),
+        'tracking_number': order.get('tracking_number'),
+        'phone': order.get('phone'),
+        'city': order.get('city'),
+        'address': order.get('address'),
+        'delivery_method': order.get('delivery_method'),
         'items': [
             {
                 'name': item['product_name'],
@@ -168,7 +173,7 @@ def order_view(order):
     }
 
 
-def create_order(platform, user_id, user_name, username, payment_proof, items):
+def create_order(platform, user_id, user_name, username, payment_proof, items, delivery=None):
     """items: [(article, size, quantity)]. Возвращает заказ в формате order_view.
 
     Ключ идемпотентности зависит от состава корзины и чека: повторная отправка того же чека
@@ -188,6 +193,7 @@ def create_order(platform, user_id, user_name, username, payment_proof, items):
         'user_name': (user_name or f'Пользователь {user_id}')[:120],
         'username': username,
         'payment_proof': payment_proof,
+        'delivery': delivery,
         'items': payload_items,
     })
     return order_view(order)
@@ -200,6 +206,27 @@ def get_order(order_id):
         if e.status == 404:
             return None
         raise
+
+
+def my_orders(platform, user_id, limit=5):
+    """Последние заказы покупателя. platform: 'vk' или 'telegram'."""
+    return [order_view(o) for o in _request(
+        'GET', '/bot/orders/my', params={'platform': platform, 'user_id': user_id, 'limit': limit})]
+
+
+_payment = {'at': 0.0, 'text': ''}
+
+
+def payment_text():
+    """Реквизиты из админ-панели или пустая строка, если их там не заполнили."""
+    if time.time() - _payment['at'] > CACHE_TTL:
+        try:
+            _payment['text'] = _request('GET', '/bot/payment').get('text') or ''
+            _payment['at'] = time.time()
+        except ShopError:
+            # Показать устаревшие реквизиты опаснее, чем попросить повторить.
+            raise ShopError('Не удалось получить реквизиты. Попробуйте ещё раз через минуту.') from None
+    return _payment['text']
 
 
 def list_orders(scope='active', limit=200):

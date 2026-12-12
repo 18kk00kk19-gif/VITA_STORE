@@ -9,6 +9,7 @@ VITA STORE (единый каталог и единые заказы для ВК
 
 import re
 
+import delivery
 import shop_client as shop
 from local_store import (  # noqa: F401  (используются в main.py)
     add_to_cart, clear_cart, get_cart, init_db, load_all_states, remove_cart_item, save_state,
@@ -69,9 +70,28 @@ def checkout_cart(user_id, user_name, payment_photo):
     if not items:
         return None
 
-    order = shop.create_order('vk', user_id, user_name, None, payment_photo, items)
+    order = shop.create_order('vk', user_id, user_name, None, payment_photo, items,
+                              delivery.load(user_id, 'vk'))
     clear_cart(user_id)
     return order['id']
+
+
+def cart_stock_problem(user_id):
+    """Текст, если товара на складе меньше, чем в корзине, иначе None."""
+    lines = [(shop.get_product(article), quantity) for article, _, quantity in get_cart(user_id)]
+    if any(product is None for product, _ in lines):
+        return 'В корзине есть товар, который закончился или больше не продаётся. Удалите его и повторите.'
+    return delivery.stock_problem(lines)
+
+
+def get_my_orders_text(user_id):
+    return delivery.orders_text(shop.my_orders('vk', user_id))
+
+
+def get_order_delivery(order_id):
+    """Доставка и телефон для сообщения администратору ('' — у старых заказов)."""
+    order = shop.get_order(order_id)
+    return delivery.summary(order) if order and order['delivery_method'] in delivery.METHODS else ''
 
 
 def get_order(order_id):

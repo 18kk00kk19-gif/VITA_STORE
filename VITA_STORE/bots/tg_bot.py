@@ -28,9 +28,11 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font
 from openpyxl.utils import get_column_letter
 
+import delivery
 import local_store as store
 import shop_client as shop
-from payment import REQUISITES_TEXT, SBP_TEXT
+from delivery import STATUS_LABELS
+from payment import SBP_TEXT, requisites_text
 from shop_client import STATUS_DELIVERED, ShopError
 
 log = logging.getLogger('tgbot')
@@ -47,17 +49,16 @@ ADMIN_IDS = {
     if part.strip().lstrip('-').isdigit()
 }
 
-STATUS_LABELS = {
-    'pending': 'Новый', 'confirmed': 'Подтверждён', 'shipped': 'Отправлен',
-    'delivered': 'Доставлен', 'cancelled': 'Отменён',
-}
-
 dp = Dispatcher(storage=MemoryStorage())
 is_admin = F.from_user.id.in_(ADMIN_IDS)
 
 
 class Buy(StatesGroup):
     quantity = State()    # ждём количество текстом
+
+
+class Delivery(StatesGroup):
+    field = State()       # ждём текстом телефон, город или адрес (какое поле — в данных)
 
 
 class Pay(StatesGroup):
@@ -148,6 +149,7 @@ def menu_screen(user_id):
     rows.append([InlineKeyboardButton(text='📦 Каталог', callback_data='cat:0'),
                  InlineKeyboardButton(text=f'🛒 Корзина{f" ({count})" if count else ""}', callback_data='cart')])
     rows.append([InlineKeyboardButton(text='💳 Оформить заказ', callback_data='pay')])
+    rows.append([InlineKeyboardButton(text='📋 Мои заказы', callback_data='my')])
     return f'Вас приветствует магазин {SHOP_NAME}! Выберите раздел.', InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -466,6 +468,10 @@ async def pay_choice_screen(user_id):
         return ('В корзине есть товары, которые больше не продаются. Удалите их и повторите.',
                 ikb([[('🛒 В корзину', 'cart')]]))
 
+    problem = delivery.stock_problem([(p, row['quantity']) for row, p in lines])
+    if problem:
+        return problem, ikb([[('🛒 В корзину', 'cart')]])
+
     text_lines, total = [], 0
     for i, (row, p) in enumerate(lines, start=1):
         s = p['price'] * row['quantity']
@@ -473,8 +479,77 @@ async def pay_choice_screen(user_id):
         size_part = f" / {row['size']}" if row['size'] != '-' else ''
         text_lines.append(f"{i}. {p['name']}{size_part} / {row['quantity']} шт. — {money(s)} ₽")
 
-    return ('Ваш заказ:\n' + '\n'.join(text_lines) + f'\n\nИтого: {money(total)} ₽\n\nВыберите способ оплаты:',
-            ikb([[('Оплатить по реквизитам', 'pm:req')], [('Оплатить через СБП', 'pm:sbp')], [('⬅️ В корзину', 'cart')]]))
+    profile = delivery.load(user_id, PLATFORM)
+    if not profile:
+        return delivery_question({})
+
+    return ('Ваш заказ:\n' + '\n'.join(text_lines) + f'\n\nИтого: {money(total)} ₽\n\n{delivery.summary(profile)}'
+            '\n\nЕсли всё верно, выберите способ оплаты:',
+            ikb([[('Оплатить по реквизитам', 'pm:req')], [('Оплатить через СБП', 'pm:sbp')],
+                 [('✏️ Изменить доставку', 'dl:new')], [('⬅️ В корзину', 'cart')]]))
+
+
+def delivery_question(draft, error=None):
+    field = delivery.next_step(draft)
+    text = (f'⚠️ {error}\n\n' if error else '') + delivery.question(field)
+    rows = [[('❌ Отмена', 'cart')]]
+    if field == 'delivery_method':
+        rows.insert(0, [(label, f'dl:{key}') for key, label in delivery.METHODS.items()])
+    return text, ikb(rows)
+
+
+@dp.callback_query(F.data.startswith('dl:'))
+async def cb_delivery(cb: CallbackQuery, state: FSMContext):
+    await cb.answer()
+    choice = cb.data.split(':')[1]
+    if choice not in delivery.METHODS:   # «Изменить доставку»
+        await state.clear()
+        text, kb = delivery_question({})
+    else:
+        draft = {'delivery_method': choice}
+        await state.set_state(Delivery.field)
+        await state.set_data(draft)
+        text, kb = delivery_question(draft)
+    await show(cb, text, kb)
+
+
+@dp.message(Delivery.field, F.text.func(plain_text))
+async def msg_delivery(message: Message, state: FSMContext):
+    draft = await state.get_data()
+    field = delivery.next_step(draft)
+    await _delete(message)
+
+    value, error = delivery.check(field, message.text)
+    if error:
+        text, kb = delivery_question(draft, error)
+        await send_screen(message, text, kb)
+        return
+
+    draft[field] = value
+    if delivery.next_step(draft):
+        await state.set_data(draft)
+        text, kb = delivery_question(draft)
+    else:
+        delivery.save(message.from_user.id, PLATFORM, draft)
+        await state.clear()
+        text, kb = await pay_choice_screen(message.from_user.id)
+    await send_screen(message, text, kb)
+
+
+@dp.message(Command('orders'))
+async def cmd_my_orders(message: Message, state: FSMContext):
+    await state.clear()
+    await _delete(message)
+    orders = await call(shop.my_orders, 'telegram', message.from_user.id)
+    await send_screen(message, delivery.orders_text(orders), ikb([[('🔄 Обновить', 'my'), ('🏠 Меню', 'menu')]]))
+
+
+@dp.callback_query(F.data == 'my')
+async def cb_my_orders(cb: CallbackQuery, state: FSMContext):
+    await state.clear()
+    orders = await call(shop.my_orders, 'telegram', cb.from_user.id)
+    await cb.answer()
+    await show(cb, delivery.orders_text(orders), ikb([[('🔄 Обновить', 'my'), ('🏠 Меню', 'menu')]]))
 
 
 @dp.callback_query(F.data == 'pay')
@@ -488,7 +563,10 @@ async def cb_pay(cb: CallbackQuery, state: FSMContext):
 @dp.callback_query(F.data.startswith('pm:'))
 async def cb_pay_method(cb: CallbackQuery):
     await cb.answer()
-    if not store.get_cart(cb.from_user.id, PLATFORM):
+    lines = await cart_lines(cb.from_user.id)
+    if (not lines or any(p is None for _, p in lines) or not delivery.load(cb.from_user.id, PLATFORM)
+            or delivery.stock_problem([(p, row['quantity']) for row, p in lines])):
+        # Кнопка из старого сообщения: показываем, чего не хватает.
         text, kb = await pay_choice_screen(cb.from_user.id)
         await show(cb, text, kb)
         return
@@ -499,7 +577,7 @@ async def cb_pay_method(cb: CallbackQuery):
         sent = await cb.message.answer_photo(FSInputFile(QR_PATH), caption=SBP_TEXT, reply_markup=kb)
         _last_screen[cb.message.chat.id] = sent.message_id
         return
-    text = SBP_TEXT + '\n\n(QR-код временно недоступен, выберите оплату по реквизитам.)' if cb.data == 'pm:sbp' else REQUISITES_TEXT
+    text = SBP_TEXT + '\n\n(QR-код временно недоступен, выберите оплату по реквизитам.)' if cb.data == 'pm:sbp' else await call(requisites_text)
     await show(cb, text, kb)
 
 
@@ -527,7 +605,8 @@ async def msg_receipt(message: Message, state: FSMContext):
         return
 
     try:
-        order = await call(shop.create_order, 'telegram', user.id, user.full_name, user.username, proof, items)
+        order = await call(shop.create_order, 'telegram', user.id, user.full_name, user.username, proof, items,
+                           delivery.load(user.id, PLATFORM))
     except ShopError as e:
         # Состояние не сбрасываем: после исправления корзины можно прислать чек ещё раз.
         await send_screen(message, f'⚠️ Не удалось оформить заказ: {e}\nПроверьте корзину.',
@@ -540,8 +619,8 @@ async def msg_receipt(message: Message, state: FSMContext):
     await send_screen(
         message,
         f"✅ Чек получен! Заказ №{order['id']} на сумму {money(order['total'])} ₽ отправлен на проверку.\n"
-        'Спасибо за заказ! Мы сообщим, когда он будет доставлен.',
-        ikb([[('🏠 Меню', 'menu')]]))
+        'Спасибо за заказ! Мы напишем, когда его статус изменится.',
+        ikb([[('📋 Мои заказы', 'my'), ('🏠 Меню', 'menu')]]))
 
     # Текст заказа с кнопками управления администраторам присылает бэкенд; здесь — сам чек.
     for admin_id in ADMIN_IDS:
@@ -644,16 +723,24 @@ async def order_action(cb: CallbackQuery):
             pass
 
 
+def delivery_cells(order):
+    """Телефон и адрес для Excel. У старых заказов из ботов их нет."""
+    method = delivery.METHODS.get(order.get('delivery_method'))
+    if not method:
+        return ['', '']
+    return [order['phone'], ', '.join(filter(None, [method, order['city'], order['address']]))]
+
+
 def build_orders_excel(path, orders):
     wb = Workbook()
     ws = wb.active
     ws.title = 'Заказы'
-    headers = ['Имя', 'Контакт', 'Канал', 'Номер заказа', 'Товары', 'Сумма заказа', 'Статус']
+    headers = ['Имя', 'Контакт', 'Канал', 'Номер заказа', 'Товары', 'Сумма заказа', 'Статус', 'Телефон', 'Доставка']
     ws.append(headers)
     for cell in ws[1]:
         cell.font = Font(bold=True)
         cell.alignment = Alignment(horizontal='center')
-    for i, w in enumerate([28, 32, 14, 14, 60, 16, 16], start=1):
+    for i, w in enumerate([28, 32, 14, 14, 60, 16, 16, 20, 50], start=1):
         ws.column_dimensions[get_column_letter(i)].width = w
     ws.freeze_panes = 'A2'
 
@@ -666,7 +753,8 @@ def build_orders_excel(path, orders):
         items = '\n'.join(
             f"{i['name']}{' / ' + i['size'] if i['size'] != '-' else ''} — {i['quantity']} шт."
             for i in o['items'])
-        ws.append([o['user_name'], contact, channel, f"№{o['id']}", items or '—', o['total'], o['status']])
+        ws.append([o['user_name'], contact, channel, f"№{o['id']}", items or '—', o['total'], o['status'],
+                   *delivery_cells(o)])
         row = ws.max_row
         ws.cell(row, 5).alignment = Alignment(wrap_text=True, vertical='top')
         ws.cell(row, 6).number_format = '#,##0 "₽"'
@@ -746,7 +834,8 @@ async def main():
 
     commands = [BotCommand(command='start', description='Главное меню'),
                 BotCommand(command='catalog', description='Каталог'),
-                BotCommand(command='cart', description='Корзина')]
+                BotCommand(command='cart', description='Корзина'),
+                BotCommand(command='orders', description='Мои заказы')]
     try:
         await bot.set_my_commands(commands)
         log.info('Основные команды Telegram зарегистрированы')

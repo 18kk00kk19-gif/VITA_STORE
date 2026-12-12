@@ -31,6 +31,7 @@ import {
 import { MAX_QUANTITY, clampQuantity, loadCart, saveCart, type CartLine } from "./cart";
 import Checkout, { type CartItem } from "./Checkout";
 import OrdersTab from "./OrdersTab";
+import PaymentBlock from "./PaymentBlock";
 import { formatPrice, haptic } from "./utils";
 
 import "./App.css";
@@ -58,6 +59,7 @@ function App() {
   const [sheetSize, setSheetSize] = useState<string | null>(null);
 
   const [checkoutOpen, setCheckoutOpen] = useState(false);
+  const [cartNotice, setCartNotice] = useState("");
   const [completedOrder, setCompletedOrder] = useState<Order | null>(null);
   const [ordersRefresh, setOrdersRefresh] = useState(0);
 
@@ -169,6 +171,7 @@ function App() {
     if (product) quantity = Math.min(quantity, canAdd(product));
     if (quantity <= 0) return;
 
+    setCartNotice("");
     // Начат новый заказ: экран «Заказ принят» больше не нужен.
     setCompletedOrder(null);
 
@@ -189,6 +192,39 @@ function App() {
     });
 
     haptic("light");
+  }
+
+  // Кладёт в корзину то, что ещё продаётся, в пределах остатка.
+  function repeatOrder(order: Order) {
+    const lines: CartLine[] = [];
+    let complete = true;
+
+    for (const item of order.items) {
+      const product = productMap.get(item.product_id);
+      const sizeFits =
+        product &&
+        (product.sizes.length > 0
+          ? item.size !== null && product.sizes.includes(item.size)
+          : item.size === null);
+
+      const taken = lines
+        .filter((line) => line.productId === item.product_id)
+        .reduce((sum, line) => sum + line.quantity, 0);
+      const quantity =
+        product && sizeFits
+          ? Math.min(item.quantity, MAX_QUANTITY, (product.stock ?? Infinity) - taken)
+          : 0;
+
+      if (quantity > 0) lines.push({ productId: item.product_id, quantity, size: item.size });
+      if (quantity < item.quantity) complete = false;
+    }
+
+    setCompletedOrder(null);
+    setCart(lines);
+    setCartNotice(
+      complete ? "" : "Часть товаров из прошлого заказа закончилась, добавили то, что есть."
+    );
+    changeTab("cart");
   }
 
   function setLineQuantity(productId: number, size: string | null, quantity: number) {
@@ -505,9 +541,11 @@ function App() {
 
             <h3>Заказ №{completedOrder.id} принят</h3>
             <p>
-              Мы свяжемся с вами для подтверждения. Статус заказа можно
-              отслеживать во вкладке «Заказы», а уведомления придут в Telegram.
+              Статус заказа виден во вкладке «Заказы», уведомления придут в
+              Telegram. Оплатить и приложить чек можно сейчас или позже.
             </p>
+
+            <PaymentBlock order={completedOrder} onUpdated={setCompletedOrder} />
 
             <button
               className="retry-button"
@@ -538,6 +576,7 @@ function App() {
     return (
       <div className="tab-page">
         <h2 className="page-title">Корзина</h2>
+        {cartNotice && <p className="stock-warning">{cartNotice}</p>}
 
         {cartItems.length === 0 ? (
           <div className="store-state">
@@ -674,7 +713,12 @@ function App() {
         {tab === "catalog" && renderCatalog()}
         {tab === "cart" && renderCart()}
         <div style={{ display: tab === "orders" ? "block" : "none" }}>
-          <OrdersTab active={tab === "orders"} refreshKey={ordersRefresh} />
+          <OrdersTab
+            active={tab === "orders"}
+            refreshKey={ordersRefresh}
+            onRepeat={repeatOrder}
+            onCancelled={() => void loadStore()}
+          />
         </div>
         {tab === "profile" && renderProfile()}
       </main>

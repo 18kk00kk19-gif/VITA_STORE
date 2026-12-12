@@ -62,15 +62,19 @@ def to_png(content: bytes) -> bytes:
     return buffer.getvalue()
 
 
+def to_jpeg(content: bytes) -> bytes:
+    buffer = io.BytesIO()
+    read_image(content).save(buffer, "JPEG", quality=85, optimize=True)
+    return buffer.getvalue()
+
+
 def save_image(content: bytes) -> str:
     """Сохраняет фото как JPEG и возвращает имя файла.
 
     Файл всегда пересохраняется: на диск не попадает ничего, кроме самой картинки,
     а вместе с метаданными удаляются и координаты съёмки.
     """
-    buffer = io.BytesIO()
-    read_image(content).save(buffer, "JPEG", quality=85, optimize=True)
-    data = buffer.getvalue()
+    data = to_jpeg(content)
 
     # Имя по содержимому: повторная загрузка того же фото не создаёт копию.
     name = hashlib.sha256(data).hexdigest()[:32] + ".jpg"

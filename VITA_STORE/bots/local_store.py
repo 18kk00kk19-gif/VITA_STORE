@@ -62,6 +62,15 @@ def init_db():
             )
         ''')
 
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS profiles (
+                platform TEXT NOT NULL,
+                user_id INTEGER NOT NULL,
+                data TEXT NOT NULL,
+                PRIMARY KEY (platform, user_id)
+            )
+        ''')
+
         # id в ВК и в Telegram могут совпасть, поэтому корзины разделены по платформе.
         # Корзины из старой базы ВК-бота остаются корзинами ВК.
         try:
@@ -110,6 +119,27 @@ def save_state(user_id, screen, temp_item=None, pending_market=None):
             json.dumps(temp_item, ensure_ascii=False) if temp_item else None,
             json.dumps(pending_market, ensure_ascii=False) if pending_market else None,
         ))
+
+
+# ------------------------------------------------------------- данные доставки
+
+def load_profile(user_id, platform):
+    """Телефон, город и адрес из прошлого заказа (dict) или None."""
+    with connect() as conn:
+        row = conn.execute(
+            'SELECT data FROM profiles WHERE platform = ? AND user_id = ?', (platform, user_id)).fetchone()
+    try:
+        return json.loads(row[0]) if row else None
+    except json.JSONDecodeError:
+        return None
+
+
+def save_profile(user_id, platform, profile):
+    with connect() as conn:
+        conn.execute(
+            'INSERT INTO profiles (platform, user_id, data) VALUES (?, ?, ?) '
+            'ON CONFLICT(platform, user_id) DO UPDATE SET data = excluded.data',
+            (platform, user_id, json.dumps(profile, ensure_ascii=False)))
 
 
 # ------------------------------------------------------------- корзина

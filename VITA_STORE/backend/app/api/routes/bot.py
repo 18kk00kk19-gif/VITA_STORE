@@ -22,6 +22,7 @@ from app.core.dependencies import require_telegram_bot
 from app.db import get_db
 from app.models import Order, Product
 from app.schemas.order import BotOrderCreate, OrderOut, OrderStatusUpdate
+from app.services import shop_settings
 from app.services.stock import in_stock
 from app.services.articles import bot_article, find_by_article
 
@@ -43,6 +44,7 @@ class BotProductOut(BaseModel):
     sizes: list[str] = []
     image_url: str | None = None
     vk_id: int | None = None
+    stock: int | None = None
 
 
 def to_bot_product(product: Product) -> BotProductOut:
@@ -55,6 +57,7 @@ def to_bot_product(product: Product) -> BotProductOut:
         sizes=list(product.sizes or []),
         image_url=product.image_url,
         vk_id=product.vk_id,
+        stock=product.stock,
     )
 
 
@@ -140,9 +143,10 @@ def bot_create_order(
         source="vk_bot" if is_vk else "telegram_bot",
         lines=lines,
         customer_name=payload.user_name,
-        phone="—",
-        city="—",
-        delivery_method="chat",
+        phone=payload.delivery.phone if payload.delivery else "—",
+        city=payload.delivery.city if payload.delivery else "—",
+        address=payload.delivery.address if payload.delivery else None,
+        delivery_method=payload.delivery.delivery_method if payload.delivery else "chat",
         payment_method="receipt",
         idempotency_key=f"{payload.platform}:{payload.user_id}:{idempotency_key}"[:100],
         telegram_user=None if is_vk else {"id": payload.user_id, "username": payload.username},
@@ -174,6 +178,30 @@ def bot_orders(
     order_by = Order.id if scope == "active" else Order.id.desc()
 
     return db.scalars(statement.order_by(order_by).limit(limit)).all()
+
+
+@router.get("/payment")
+def bot_payment(db: Session = Depends(get_db)) -> dict[str, str]:
+    """Реквизиты из админ-панели. Пусто — бот показывает те, что записаны в его коде."""
+    return {"text": shop_settings.get_value(db, shop_settings.PAYMENT_TEXT)}
+
+
+# Должен стоять раньше "/orders/{order_id}", иначе "my" будет принят за номер заказа.
+@router.get("/orders/my", response_model=list[OrderOut])
+def bot_my_orders(
+    platform: Literal["vk", "telegram"],
+    user_id: int,
+    limit: int = Query(default=5, ge=1, le=20),
+    db: Session = Depends(get_db),
+):
+    owner = Order.vk_user_id if platform == "vk" else Order.telegram_user_id
+    return db.scalars(
+        select(Order)
+        .options(selectinload(Order.items))
+        .where(owner == user_id)
+        .order_by(Order.id.desc())
+        .limit(limit)
+    ).all()
 
 
 @router.get("/orders/{order_id}", response_model=OrderOut)

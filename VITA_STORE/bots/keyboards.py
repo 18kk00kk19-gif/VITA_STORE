@@ -1,5 +1,7 @@
 from vk_api.keyboard import VkKeyboard, VkKeyboardColor
 
+from delivery import METHODS
+
 
 def get_main_keyboard():
     """Начальная."""
@@ -9,6 +11,8 @@ def get_main_keyboard():
     keyboard.add_button('Корзина', color=VkKeyboardColor.PRIMARY)
     keyboard.add_line()
     keyboard.add_button('Оплатить Заказ', color=VkKeyboardColor.POSITIVE)
+    keyboard.add_line()
+    keyboard.add_button('Мои заказы', color=VkKeyboardColor.SECONDARY)
     return keyboard
 
 
@@ -43,12 +47,24 @@ def get_cart_edit_keyboard(show_change_size=False):
     return keyboard
 
 
+def get_delivery_keyboard():
+    """Способ доставки."""
+    keyboard = VkKeyboard(one_time=False)
+    for label in METHODS.values():
+        keyboard.add_button(label, color=VkKeyboardColor.PRIMARY)
+    keyboard.add_line()
+    keyboard.add_button('Отмена', color=VkKeyboardColor.NEGATIVE)
+    return keyboard
+
+
 def get_payment_keyboard():
     """Клавиатура для выбора способа оплаты."""
     keyboard = VkKeyboard(one_time=True)
     keyboard.add_button('Оплатить по реквизитам', color=VkKeyboardColor.POSITIVE)
     keyboard.add_line()
     keyboard.add_button('Оплатить через СБП', color=VkKeyboardColor.POSITIVE)
+    keyboard.add_line()
+    keyboard.add_button('Изменить доставку', color=VkKeyboardColor.SECONDARY)
     keyboard.add_line()
     keyboard.add_button('Назад в меню', color=VkKeyboardColor.SECONDARY)
     return keyboard

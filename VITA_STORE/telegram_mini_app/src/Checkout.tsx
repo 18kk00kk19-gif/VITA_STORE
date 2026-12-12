@@ -205,7 +205,7 @@ export default function Checkout({
 
         <div className="form-field">
           Оплата переводом
-          <small>Реквизиты пришлём после подтверждения заказа.</small>
+          <small>Реквизиты покажем сразу после оформления заказа.</small>
         </div>
 
         <label className="form-field">

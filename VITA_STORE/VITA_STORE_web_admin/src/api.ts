@@ -444,6 +444,19 @@ export function changePassword(current: string, next: string): Promise<void> {
   });
 }
 
+// Реквизиты, которые видят покупатели в ботах и Mini App
+export async function getPaymentText(): Promise<string> {
+  return (await request<{ text: string }>("/settings/payment")).text;
+}
+
+export async function savePaymentText(text: string): Promise<string> {
+  const saved = await request<{ text: string }>("/settings/payment", {
+    method: "PUT",
+    body: JSON.stringify({ text }),
+  });
+  return saved.text;
+}
+
 // QR-код СБП, который показывают боты. null — ещё не загружен
 export async function getPaymentQr(): Promise<Blob | null> {
   try {
@@ -516,7 +529,9 @@ export interface Order {
   telegram_user_id: number | null;
   telegram_username: string | null;
   vk_user_id: number | null;
+  // "upload" — чек загружен из Mini App и открывается в админке
   payment_proof: string | null;
+  tracking_number: string | null;
   delivery_method: string;
   payment_method: string;
   status: OrderStatus;
@@ -555,12 +570,24 @@ export function getOrderStats(): Promise<OrderStats> {
 
 export function updateOrderStatus(
   id: number,
-  status: OrderStatus
+  status: OrderStatus,
+  trackingNumber?: string
 ): Promise<Order> {
   return request<Order>(`/orders/${id}/status`, {
     method: "PATCH",
-    body: JSON.stringify({ status }),
+    body: JSON.stringify({ status, tracking_number: trackingNumber || null }),
   });
+}
+
+export function updateTracking(id: number, trackingNumber: string): Promise<Order> {
+  return request<Order>(`/orders/${id}/tracking`, {
+    method: "PUT",
+    body: JSON.stringify({ tracking_number: trackingNumber || null }),
+  });
+}
+
+export function getReceipt(id: number): Promise<Blob> {
+  return request<Blob>(`/orders/${id}/receipt`);
 }
 
 // ================================
