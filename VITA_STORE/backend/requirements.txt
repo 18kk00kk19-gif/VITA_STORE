@@ -12,3 +12,8 @@ email-validator>=2.2,<3.0
 pwdlib[argon2]>=0.2.1
 PyJWT>=2.10.1
 requests>=2.32,<3
+
+# Загрузка фото файлом и импорт товаров из Excel
+python-multipart>=0.0.18,<1.0
+Pillow>=11,<13
+openpyxl>=3.1,<4

@@ -147,7 +147,8 @@ async function request<T>(
 ): Promise<T> {
   const headers = new Headers(options.headers);
 
-  if (options.body) {
+  // Для файлов (FormData) браузер сам ставит заголовок с границей частей.
+  if (typeof options.body === "string") {
     headers.set("Content-Type", "application/json");
   }
 
@@ -176,7 +177,10 @@ async function request<T>(
   }
 
   if (!response.ok) {
-    let message = `Ошибка сервера: ${response.status}`;
+    let message =
+      response.status === 413
+        ? "Файл слишком большой для сервера"
+        : `Ошибка сервера: ${response.status}`;
 
     try {
       const data = await response.json();
@@ -197,6 +201,10 @@ async function request<T>(
 
   if (response.status === 204) {
     return undefined as T;
+  }
+
+  if (!response.headers.get("Content-Type")?.includes("json")) {
+    return response.blob() as Promise<T>;
   }
 
   return response.json() as Promise<T>;
@@ -361,6 +369,59 @@ export function deactivateProduct(
   return request(`/products/${id}`, {
     method: "DELETE",
   });
+}
+
+// Фото товара файлом: сервер сохраняет его и возвращает ссылку
+export function uploadProductPhoto(photo: Blob): Promise<{ url: string }> {
+  const body = new FormData();
+  body.append("file", photo, "photo.jpg");
+  return request("/uploads/images", { method: "POST", body });
+}
+
+export interface ProductImportResult {
+  created: number;
+  updated: number;
+  unchanged: number;
+  new_categories: string[];
+  new_brands: string[];
+  errors: { row: number; message: string }[];
+}
+
+// Импорт из Excel. dryRun — только проверить файл, ничего не меняя
+export function importProducts(file: File, dryRun: boolean): Promise<ProductImportResult> {
+  const body = new FormData();
+  body.append("file", file);
+  return request(`/products/import?dry_run=${dryRun}`, { method: "POST", body });
+}
+
+export async function downloadImportTemplate(): Promise<void> {
+  const blob = await request<Blob>("/products/import/template");
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = "vita-store-products.xlsx";
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(link.href), 10_000);
+}
+
+// ================================
+// КЛИЕНТЫ
+// ================================
+
+export interface Customer {
+  key: string;
+  name: string;
+  phone: string;
+  telegram_user_id: number | null;
+  telegram_username: string | null;
+  vk_user_id: number | null;
+  orders_count: number;
+  total_spent: string | number;
+  last_order_id: number;
+  last_order_at: string | null;
+}
+
+export function getCustomers(): Promise<Customer[]> {
+  return request<Customer[]>("/orders/customers");
 }
 
 // ================================

@@ -1,7 +1,7 @@
 from decimal import Decimal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, status
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -14,6 +14,7 @@ from app.schemas.order import (
     ALLOWED_TRANSITIONS,
     STATUS_LABELS,
     BotOrderStatusUpdate,
+    CustomerOut,
     OrderCreate,
     OrderOut,
     OrderStats,
@@ -347,6 +348,8 @@ def list_orders(
 ):
     statement = select(Order).options(selectinload(Order.items))
 
+    ordering = [Order.id.desc()]
+
     if status_filter:
         statement = statement.where(Order.status == status_filter)
 
@@ -358,12 +361,15 @@ def list_orders(
             Order.phone.ilike(pattern),
             Order.telegram_username.ilike(pattern),
         ]
-        if text.lstrip("#").isdigit():
-            conditions.append(Order.id == int(text.lstrip("#")))
+        number = text.lstrip("#№ ")
+        if number.isdecimal() and len(number) <= 9:
+            # Заказ с точным номером — первым, выше совпадений по телефону.
+            conditions.append(Order.id == int(number))
+            ordering.insert(0, case((Order.id == int(number), 0), else_=1))
         statement = statement.where(or_(*conditions))
 
     return db.scalars(
-        statement.order_by(Order.id.desc()).offset(offset).limit(limit)
+        statement.order_by(*ordering).offset(offset).limit(limit)
     ).all()
 
 
@@ -396,6 +402,64 @@ def order_stats(db: Session = Depends(get_db)):
         revenue=revenue,
         pending_count=by_status.get("pending", 0),
     )
+
+
+@router.get(
+    "/customers",
+    response_model=list[CustomerOut],
+    dependencies=[Depends(require_admin)],
+)
+def list_customers(db: Session = Depends(get_db)):
+    """Покупатели по заказам: один человек — один аккаунт Telegram, ВК или номер телефона."""
+    rows = db.execute(
+        select(
+            Order.id,
+            Order.customer_name,
+            Order.phone,
+            Order.telegram_user_id,
+            Order.telegram_username,
+            Order.vk_user_id,
+            Order.status,
+            Order.total_amount,
+            Order.created_at,
+        ).order_by(Order.id.desc())
+    ).all()
+
+    customers: dict[str, CustomerOut] = {}
+
+    for row in rows:
+        digits = "".join(char for char in row.phone if char.isdigit())
+
+        if row.telegram_user_id:
+            key = f"tg{row.telegram_user_id}"
+        elif row.vk_user_id:
+            key = f"vk{row.vk_user_id}"
+        elif digits:
+            key = f"phone{digits[-10:]}"
+        else:
+            key = f"name{row.customer_name.casefold()}"
+
+        customer = customers.get(key)
+        if customer is None:
+            # Заказы идут от новых к старым, поэтому имя и контакты берём из последнего.
+            customer = customers[key] = CustomerOut(
+                key=key,
+                name=row.customer_name,
+                phone=row.phone,
+                telegram_user_id=row.telegram_user_id,
+                telegram_username=row.telegram_username,
+                vk_user_id=row.vk_user_id,
+                orders_count=0,
+                total_spent=Decimal("0.00"),
+                last_order_id=row.id,
+                last_order_at=row.created_at,
+            )
+
+        customer.orders_count += 1
+        if row.status != "cancelled":
+            customer.total_spent += row.total_amount
+
+    return list(customers.values())
 
 
 @router.get(

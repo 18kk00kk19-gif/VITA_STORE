@@ -127,3 +127,19 @@ class ProductAdminOut(ProductOut):
     vk_id: int | None = None
     vk_status: str = "off"
     vk_error: str | None = None
+
+
+class ImportRowError(BaseModel):
+    row: int
+    message: str
+
+
+class ProductImportOut(BaseModel):
+    created: int
+    updated: int
+    unchanged: int
+    new_categories: list[str]
+    new_brands: list[str]
+    errors: list[ImportRowError]
+
+    model_config = ConfigDict(from_attributes=True)

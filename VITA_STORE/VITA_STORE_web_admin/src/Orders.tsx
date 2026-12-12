@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Search } from "lucide-react";
 
 import { getOrders, updateOrderStatus } from "./api";
@@ -90,34 +90,74 @@ function statusClass(status: OrderStatus) {
   return "status status-progress";
 }
 
+const PAGE_SIZE = 50;
+
 interface OrdersProps {
+  refreshKey: number;
+  initialQuery?: string;
   onError: (message: string) => void;
   onChanged?: () => void;
 }
 
-export default function Orders({ onError, onChanged }: OrdersProps) {
+export default function Orders({ refreshKey, initialQuery = "", onError, onChanged }: OrdersProps) {
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<OrderStatus | "">("");
-  const [query, setQuery] = useState("");
-  const [search, setSearch] = useState("");
+  const [query, setQuery] = useState(initialQuery);
+  const [search, setSearch] = useState(initialQuery);
   const [openId, setOpenId] = useState<number | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
 
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const lastRequest = useRef(0);
+
   const load = useCallback(async () => {
+    const requestId = ++lastRequest.current;
     setLoading(true);
+    setLoadingMore(false);
     try {
-      setOrders(await getOrders({ status: filter, q: search }));
+      const result = await getOrders({ status: filter, q: search, limit: PAGE_SIZE });
+      // Ответ на старый фильтр, пришедший позже нового, не показываем.
+      if (requestId !== lastRequest.current) return;
+      setOrders(result);
+      setHasMore(result.length === PAGE_SIZE);
     } catch (e) {
-      onError(e instanceof Error ? e.message : "Не удалось загрузить заказы");
+      if (requestId === lastRequest.current) {
+        onError(e instanceof Error ? e.message : "Не удалось загрузить заказы");
+      }
     } finally {
-      setLoading(false);
+      if (requestId === lastRequest.current) setLoading(false);
     }
   }, [filter, search, onError]);
 
+  // refreshKey меняется по кнопке «Обновить данные».
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, refreshKey]);
+
+  async function loadMore() {
+    const requestId = lastRequest.current;
+    setLoadingMore(true);
+    try {
+      const result = await getOrders({
+        status: filter,
+        q: search,
+        limit: PAGE_SIZE,
+        offset: orders.length,
+      });
+      if (requestId !== lastRequest.current) return;
+      setOrders((old) => {
+        const known = new Set(old.map((item) => item.id));
+        return [...old, ...result.filter((item) => !known.has(item.id))];
+      });
+      setHasMore(result.length === PAGE_SIZE);
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "Не удалось загрузить заказы");
+    } finally {
+      setLoadingMore(false);
+    }
+  }
 
   // Поиск запускается с небольшой задержкой после ввода.
   useEffect(() => {
@@ -290,6 +330,14 @@ export default function Orders({ onError, onChanged }: OrdersProps) {
               )}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {!loading && hasMore && (
+        <div className="load-more">
+          <button className="btn btn-light" disabled={loadingMore} onClick={() => void loadMore()}>
+            {loadingMore ? "Загружаем…" : "Показать ещё"}
+          </button>
         </div>
       )}
 

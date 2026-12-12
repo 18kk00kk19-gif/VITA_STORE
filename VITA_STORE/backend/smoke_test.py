@@ -12,6 +12,7 @@
 
 import hashlib
 import hmac
+import io
 import json
 import os
 import sys
@@ -38,12 +39,16 @@ os.environ.update(
         "TELEGRAM_BOT_API_KEY": BOT_KEY,
         "TELEGRAM_ADMIN_CHAT_IDS": str(ADMIN_TG_ID),
         "VK_GROUP_TOKEN": "vk-group-token-for-smoke",
+        "UPLOADS_DIR": f"{TMP}/uploads",
+        "MINI_APP_URL": "https://shop.example.com/app",
     }
 )
 
 from alembic import command  # noqa: E402
 from alembic.config import Config  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from openpyxl import Workbook, load_workbook  # noqa: E402
+from PIL import Image  # noqa: E402
 
 from app.core import notify  # noqa: E402
 from app.core.config import settings  # noqa: E402
@@ -351,6 +356,93 @@ def main() -> int:
     check("доставка заказа ВК из админки уведомляет в ВК", vk_msgs and vk_msgs[-1][0] == 4343, vk_msgs)
     check("из доставленного вернуться нельзя (409)", client.patch(f"{API}/orders/{second_vk['id']}/status", json={"status": "shipped"}, headers=admin_h).status_code == 409)
     check("заказы ботов видны в админке с каналом", any(o["source"] == "vk_bot" for o in client.get(f"{API}/orders", headers=admin_h).json()))
+
+    print("Клиенты")
+    people = client.get(f"{API}/orders/customers", headers=admin_h)
+    check("список клиентов", people.status_code == 200 and len({c["key"] for c in people.json()}) == len(people.json()) >= 3, people.text)
+    check("клиенты закрыты без входа", client.get(f"{API}/orders/customers").status_code == 401)
+    total_orders = client.get(f"{API}/orders/stats", headers=admin_h).json()["total_orders"]
+    check("заказы клиентов сходятся со статистикой", sum(c["orders_count"] for c in people.json()) == total_orders)
+
+    print("Фото файлом")
+
+    def picture(fmt="PNG", size=(2400, 1200), mode="RGBA"):
+        buf = io.BytesIO()
+        Image.new(mode, size, "red" if mode != "P" else 0).save(buf, fmt)
+        return buf.getvalue()
+
+    def send_photo(data, headers=admin_h):
+        return client.post(f"{API}/uploads/images", files={"file": ("a.png", data, "image/png")}, headers=headers)
+
+    photo = send_photo(picture())
+    check("фото загружается", photo.status_code == 201, photo.text)
+    photo_url = photo.json()["url"]
+    check("ссылка полная и с публичным доменом", photo_url.startswith("https://shop.example.com/api/v1/uploads/files/"))
+    served = client.get(photo_url.removeprefix("https://shop.example.com"))
+    check("фото открывается без входа", served.status_code == 200 and served.headers["content-type"] == "image/jpeg")
+    check("фото уменьшено до 1600", Image.open(io.BytesIO(served.content)).size == (1600, 800))
+    check("загрузка без входа -> 401", send_photo(picture(), headers={}).status_code == 401)
+    check("не картинка -> 400", send_photo(b"<script>alert(1)</script>").status_code == 400)
+    check("битая картинка -> 400", send_photo(picture()[:200]).status_code == 400)
+    check("GIF -> 400", send_photo(picture("GIF", (10, 10), "P")).status_code == 400)
+    check("фото сохраняется в товаре", client.put(f"{API}/products/{pid}", json={"image_url": photo_url}, headers=admin_h).json()["image_url"] == photo_url)
+
+    print("Импорт из Excel")
+
+    def excel(*rows, header=("Название", "Артикул", "Цена", "Описание", "Категория", "Бренд", "Размеры", "Фото")):
+        book = Workbook()
+        book.active.append(header)
+        for row in rows:
+            book.active.append(row)
+        buf = io.BytesIO()
+        book.save(buf)
+        return buf.getvalue()
+
+    def send_excel(data, dry_run=False, headers=admin_h):
+        return client.post(f"{API}/products/import?dry_run={str(dry_run).lower()}", files={"file": ("t.xlsx", data)}, headers=headers)
+
+    def catalog():
+        return {p["sku"] or p["name"]: p for p in client.get(f"{API}/products/admin/all", headers=admin_h).json()}
+
+    before = catalog()
+    sheet = excel(
+        ("Тапочки", 1001.0, "1 290,50 ₽", "Мягкие", "Обувь импорт", "Бренд импорт", "40, 41", "https://example.com/t.jpg"),
+        ("Тапочки", "T-2", 900, None, "обувь ИМПОРТ", None, 42.0, None),
+        ("Без цены", "T-3", None, None, "Лишняя категория", None, None, None),
+        ("Плохая цена", "T-4", "дорого", None, None, None, None, None),
+        ("Повтор", "t-2", 5, None, None, None, None, None),
+        ("Плохое фото", "T-5", 5, None, None, None, None, "C:/foto.jpg"),
+        (None, None, None, None, None, None, None, None),
+    )
+    dry = send_excel(sheet, dry_run=True)
+    check("проверка файла", dry.status_code == 200 and dry.json()["created"] == 2, dry.text)
+    check("ошибки указывают строки", [e["row"] for e in dry.json()["errors"]] == [4, 5, 6, 7], dry.text)
+    check("проверка ничего не меняет", catalog() == before and all(c["name"] != "Обувь импорт" for c in client.get(f"{API}/categories").json()))
+
+    done = send_excel(sheet).json()
+    after = catalog()
+    check("новые товары созданы", done["created"] == 2 and after["1001"]["price"] == "1290.50" and after["1001"]["sizes"] == ["40", "41"] and after["T-2"]["sizes"] == ["42"], done)
+    check("новые товары — черновики", not after["1001"]["is_active"] and not after["1001"]["documents_verified"])
+    check("slug не совпадают", after["1001"]["slug"] != after["T-2"]["slug"])
+    check("категория создана один раз и без строк с ошибками", done["new_categories"] == ["Обувь импорт"], done)
+    check("повторный импорт ничего не меняет", send_excel(sheet).json()["unchanged"] == 2)
+
+    edit = send_excel(excel((1001, 1500), ("T-2", None), header=("SKU", "Цена"))).json()
+    changed = catalog()["1001"]
+    check("обновление по артикулу", edit["updated"] == 1 and edit["unchanged"] == 1 and changed["price"] == "1500.00", edit)
+    check("пустые столбцы не стирают данные", changed["description"] == "Мягкие" and changed["image_url"] == "https://example.com/t.jpg")
+
+    check("не Excel -> 400", send_excel(b"hello").status_code == 400)
+    check("нет заголовков -> 400", send_excel(excel(("a", "b"), header=("x", "y"))).status_code == 400)
+    check("импорт без входа -> 401", send_excel(sheet, headers={}).status_code == 401)
+    template = client.get(f"{API}/products/import/template", headers=admin_h)
+    check("шаблон скачивается", template.status_code == 200 and load_workbook(io.BytesIO(template.content)).worksheets[0]["A1"].value == "Название")
+    check("пустой шаблон -> понятная ошибка", send_excel(template.content).json().get("detail") == "В файле нет товаров")
+
+    used = after["1001"]["category_id"]
+    client.put(f"{API}/categories/{used}", json={"is_active": False}, headers=admin_h)
+    check("товар в отключённой категории можно править", client.put(f"{API}/products/{after['1001']['id']}", json={"category_id": used, "price": "10"}, headers=admin_h).status_code == 200)
+    check("категорию можно включить обратно", client.put(f"{API}/categories/{used}", json={"is_active": True}, headers=admin_h).json()["is_active"] is True)
 
     print("Защита входа")
     for _ in range(8):

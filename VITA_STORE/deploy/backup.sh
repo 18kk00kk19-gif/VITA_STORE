@@ -16,5 +16,9 @@ if [ ! -s "$FILE" ]; then
   exit 1
 fi
 
-find backups -name 'vita_store_*.sql.gz' -mtime +14 -delete
-echo "Готово: $FILE"
+# Фотографии товаров, загруженные из админки.
+PHOTOS="backups/vita_uploads_$(date +%Y-%m-%d_%H%M).tar.gz"
+docker compose exec -T backend tar -czf - -C /app uploads > "$PHOTOS"
+
+find backups \( -name 'vita_store_*.sql.gz' -o -name 'vita_uploads_*.tar.gz' \) -mtime +14 -delete
+echo "Готово: $FILE, $PHOTOS"

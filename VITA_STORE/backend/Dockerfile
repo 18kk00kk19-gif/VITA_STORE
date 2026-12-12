@@ -14,7 +14,8 @@ COPY migrations ./migrations
 COPY app ./app
 COPY create_admin.py seed_demo.py ./
 
-RUN useradd --create-home --uid 1000 appuser && chown -R appuser /app
+# uploads создаём заранее: том Docker унаследует владельца папки, и API сможет сохранять фото.
+RUN useradd --create-home --uid 1000 appuser && mkdir -p /app/uploads && chown -R appuser /app
 USER appuser
 
 EXPOSE 8000

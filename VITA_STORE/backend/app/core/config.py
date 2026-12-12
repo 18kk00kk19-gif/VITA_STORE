@@ -1,3 +1,5 @@
+from urllib.parse import urlsplit
+
 from pydantic import AliasChoices, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -47,6 +49,9 @@ class Settings(BaseSettings):
     # Адрес Mini App (https://...), показывается в сообщениях бота
     mini_app_url: str = ""
 
+    # Папка с фотографиями товаров, загруженными из админ-панели
+    uploads_dir: str = "uploads"
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
@@ -56,6 +61,12 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.app_env.strip().lower() == "production"
+
+    @property
+    def public_base_url(self) -> str:
+        """Публичный адрес сайта (схема и домен) из MINI_APP_URL. Пусто, если не задан."""
+        parsed = urlsplit(self.mini_app_url.strip())
+        return f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme and parsed.netloc else ""
 
     @property
     def cors_origin_list(self) -> list[str]:

@@ -71,3 +71,40 @@
 .vk-error { display: grid; gap: 4px; max-width: 220px; }
 .vk-error small { color: #b94d4d; font-size: 11px; line-height: 1.35; }
 .vk-retry { margin-top: 6px; padding: 5px 10px; font-size: 12px; }
+
+.btn:disabled { opacity: 0.6; cursor: default; }
+.load-more { display: flex; justify-content: center; padding: 16px 24px; }
+
+/* Фото товара файлом */
+.product-image-preview.dragging { border-color: var(--green); background: var(--green-light); }
+.photo-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+.field-error { margin: 0 0 14px; color: var(--danger); font-size: 13px; }
+
+/* Импорт из Excel */
+.import-panel { padding: 24px; margin-bottom: 22px; }
+.import-header { display: flex; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
+.import-header h2 { margin: 0 0 6px; }
+.import-header p { margin: 0; color: var(--muted); font-size: 13px; }
+.import-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.import-panel .field-error { margin: 14px 0 0; }
+.import-preview { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--border); font-size: 13px; }
+.import-summary { display: flex; flex-wrap: wrap; gap: 8px 22px; margin-bottom: 12px; }
+.import-errors { max-height: 220px; overflow: auto; margin: 0 0 16px; padding-left: 18px; color: var(--danger); }
+.import-errors li { margin: 4px 0; }
+
+/* Настройки */
+.settings-panel { padding: 24px; }
+.settings-panel h2 { margin: 0 0 12px; }
+.settings-panel .btn + h2 { margin-top: 28px; }
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  max-width: 460px;
+  padding: 8px 0;
+  font-size: 13px;
+}
+
+/* Отступ под закреплённую верхнюю панель при прокрутке к форме */
+.content .panel { scroll-margin-top: 90px; }

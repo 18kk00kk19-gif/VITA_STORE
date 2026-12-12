@@ -10,9 +10,9 @@ printf "Заменить текущую базу данными из %s? [yes/no
 read -r answer
 [ "$answer" = "yes" ] || { echo "Отменено"; exit 1; }
 
-docker compose stop backend bot
+docker compose stop backend vk_bot tg_bot
 docker compose exec -T db psql -U vita_user -d postgres -c "DROP DATABASE IF EXISTS vita_store;"
 docker compose exec -T db psql -U vita_user -d postgres -c "CREATE DATABASE vita_store;"
 gunzip -c "$1" | docker compose exec -T db psql -U vita_user -d vita_store
-docker compose start backend bot
+docker compose start backend vk_bot tg_bot
 echo "Восстановлено."

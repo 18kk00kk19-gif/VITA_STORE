@@ -1,6 +1,7 @@
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from app.core.config import settings
 from app.api.routes import (
@@ -13,7 +14,9 @@ from app.api.routes import (
     telegram,
     bot,
     vk,
+    uploads,
 )
+from app.services.images import uploads_path
 
 
 app = FastAPI(
@@ -44,6 +47,10 @@ app.include_router(orders.router, prefix=prefix)
 app.include_router(auth.router, prefix=prefix)
 app.include_router(bot.router, prefix=prefix)
 app.include_router(vk.router, prefix=prefix)
+app.include_router(uploads.router, prefix=prefix)
+
+# Загруженные фото открыты всем: их показывают Mini App, Telegram и ВК.
+app.mount(f"{prefix}/uploads/files", StaticFiles(directory=uploads_path()), name="uploads")
 
 app.include_router(
     telegram.router,

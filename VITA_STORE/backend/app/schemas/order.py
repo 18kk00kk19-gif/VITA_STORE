@@ -179,6 +179,21 @@ class OrderOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class CustomerOut(BaseModel):
+    """Покупатель, собранный из его заказов."""
+
+    key: str
+    name: str
+    phone: str
+    telegram_user_id: int | None = None
+    telegram_username: str | None = None
+    vk_user_id: int | None = None
+    orders_count: int
+    total_spent: Decimal
+    last_order_id: int
+    last_order_at: datetime | None = None
+
+
 class OrderStats(BaseModel):
     total_orders: int
     by_status: dict[str, int]

@@ -1,5 +1,5 @@
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response, UploadFile, status
 from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -7,8 +7,14 @@ from sqlalchemy.orm import Session
 from app.core.dependencies import require_admin
 from app.db import get_db
 from app.models import Product, Category, Brand
-from app.schemas.catalog import ProductAdminOut, ProductCreate, ProductOut, ProductUpdate
-from app.services import vk_market
+from app.schemas.catalog import (
+    ProductAdminOut,
+    ProductCreate,
+    ProductImportOut,
+    ProductOut,
+    ProductUpdate,
+)
+from app.services import product_import, vk_market
 
 router = APIRouter(prefix="/products", tags=["Catalog"])
 
@@ -117,6 +123,42 @@ def admin_list_products(
     ).all()
 
 
+@router.get("/import/template", dependencies=[Depends(require_admin)])
+def download_import_template():
+    return Response(
+        product_import.build_template(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="vita-store-products.xlsx"'},
+    )
+
+
+@router.post("/import", response_model=ProductImportOut, dependencies=[Depends(require_admin)])
+def import_from_excel(
+    file: UploadFile,
+    background: BackgroundTasks,
+    dry_run: bool = False,
+    db: Session = Depends(get_db),
+):
+    """Импорт товаров из .xlsx. С dry_run=true только показывает, что изменится."""
+    content = file.file.read(product_import.MAX_FILE_BYTES + 1)
+
+    try:
+        result = product_import.import_products(db, content, dry_run=dry_run)
+    except product_import.ImportFileError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Каталог изменился во время импорта. Повторите загрузку",
+        ) from None
+
+    for product in result.changed_products:
+        schedule_vk_sync(product, db, background)
+
+    return result
+
+
 @router.get("/{product_id}", response_model=ProductOut)
 def get_product(
     product_id: int,
@@ -200,7 +242,12 @@ def update_product(
     category_id = changes.get("category_id", product.category_id)
     brand_id = changes.get("brand_id", product.brand_id)
 
-    validate_references(db, category_id, brand_id)
+    # Проверяем только новые значения: если прежнюю категорию отключили, товар всё равно можно править.
+    validate_references(
+        db,
+        category_id if category_id != product.category_id else None,
+        brand_id if brand_id != product.brand_id else None,
+    )
 
     new_is_active = changes.get("is_active", product.is_active)
     new_documents_verified = changes.get(

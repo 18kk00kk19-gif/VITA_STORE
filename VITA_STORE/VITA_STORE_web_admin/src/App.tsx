@@ -1,5 +1,5 @@
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 
 import {
@@ -7,8 +7,8 @@ import {
   ArrowUpRight,
   Boxes,
   Building2,
-  CircleHelp,
   ClipboardList,
+  FileSpreadsheet,
   Leaf,
   LayoutDashboard,
   LogOut,
@@ -63,7 +63,11 @@ import type {
   VkStatus,
 } from "./api";
 
+import Customers from "./Customers";
+import ExcelImport from "./ExcelImport";
 import Orders from "./Orders";
+import PhotoField from "./PhotoField";
+import SettingsPage from "./SettingsPage";
 
 type Page =
   | "overview"
@@ -71,7 +75,6 @@ type Page =
   | "categories"
   | "brands"
   | "orders"
-  | "inventory"
   | "customers"
   | "settings";
 
@@ -133,7 +136,6 @@ const nav = [
   { id: "categories", label: "Категории", icon: Tags },
   { id: "brands", label: "Бренды", icon: Building2 },
   { id: "orders", label: "Заказы", icon: ClipboardList },
-  { id: "inventory", label: "Склад", icon: Boxes },
   { id: "customers", label: "Клиенты", icon: Users },
   { id: "settings", label: "Настройки", icon: Settings },
 ] as const;
@@ -201,6 +203,27 @@ export default function App() {
   const [categoryFormVisible, setCategoryFormVisible] = useState(false);
   const [editingCategoryId, setEditingCategoryId] = useState<number | null>(null);
   const [categoryForm, setCategoryForm] = useState<CategoryForm>(emptyCategoryForm);
+
+  const [photoUploading, setPhotoUploading] = useState(false);
+  const [excelVisible, setExcelVisible] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [ordersQuery, setOrdersQuery] = useState("");
+
+  // Форма и сообщения находятся вверху страницы: прокручиваем к ним, иначе кажется,
+  // что кнопка не сработала.
+  const [formOpened, setFormOpened] = useState(0);
+  const editorRef = useRef<HTMLElement>(null);
+  const messagesRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (formOpened) editorRef.current?.scrollIntoView({ block: "start" });
+  }, [formOpened]);
+
+  useEffect(() => {
+    if (error || notice) {
+      messagesRef.current?.scrollIntoView({ block: "center" });
+    }
+  }, [error, notice]);
 
   const [brandFormVisible, setBrandFormVisible] = useState(false);
   const [editingBrandId, setEditingBrandId] = useState<number | null>(null);
@@ -270,6 +293,20 @@ export default function App() {
     } finally {
       setLoading(false);
     }
+  }
+
+  // Заказы и клиенты загружаются в своих разделах, поэтому обновляем и их.
+  function handleRefresh() {
+    setNotice("");
+    setRefreshKey((old) => old + 1);
+    void loadData();
+  }
+
+  function openPage(next: Page, query = "") {
+    setOrdersQuery(query);
+    setPage(next);
+    setError("");
+    setNotice("");
   }
 
   useEffect(() => {
@@ -349,7 +386,9 @@ export default function App() {
   function openCreateForm() {
     setEditingId(null);
     setForm(emptyForm);
+    setExcelVisible(false);
     setFormVisible(true);
+    setFormOpened((old) => old + 1);
     setError("");
   }
 
@@ -370,7 +409,9 @@ export default function App() {
       sizes: (product.sizes ?? []).join(", "),
     });
 
+    setExcelVisible(false);
     setFormVisible(true);
+    setFormOpened((old) => old + 1);
     setError("");
   }
 
@@ -496,6 +537,17 @@ export default function App() {
     }
   }
 
+  // Включение обратно того, что раньше скрыли или отключили.
+  async function handleActivate(action: () => Promise<unknown>) {
+    setError("");
+    try {
+      await action();
+      await loadData();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Не удалось включить");
+    }
+  }
+
   async function handleDeactivateProduct(id: number) {
     const confirmed = window.confirm(
       "Деактивировать товар? Он останется в базе данных."
@@ -519,6 +571,7 @@ export default function App() {
     setEditingCategoryId(null);
     setCategoryForm(emptyCategoryForm);
     setCategoryFormVisible(true);
+    setFormOpened((old) => old + 1);
     setError("");
   }
 
@@ -530,6 +583,7 @@ export default function App() {
       description: category.description ?? "",
     });
     setCategoryFormVisible(true);
+    setFormOpened((old) => old + 1);
     setError("");
   }
 
@@ -601,6 +655,7 @@ export default function App() {
     setEditingBrandId(null);
     setBrandForm(emptyBrandForm);
     setBrandFormVisible(true);
+    setFormOpened((old) => old + 1);
     setError("");
   }
 
@@ -612,6 +667,7 @@ export default function App() {
       website: brand.website ?? "",
     });
     setBrandFormVisible(true);
+    setFormOpened((old) => old + 1);
     setError("");
   }
 
@@ -816,10 +872,7 @@ export default function App() {
               <button
                 key={item.id}
                 className={`nav-item ${page === item.id ? "active" : ""}`}
-                onClick={() => {
-                  setPage(item.id);
-                  setError("");
-                }}
+                onClick={() => openPage(item.id)}
               >
                 <Icon size={18} />
                 <span>{item.label}</span>
@@ -829,14 +882,6 @@ export default function App() {
         </nav>
 
         <div className="sidebar-bottom">
-          <div className="help-card">
-            <div className="help-icon">
-              <CircleHelp size={17} />
-            </div>
-            <strong>Нужна помощь?</strong>
-            <span>Документация и поддержка</span>
-          </div>
-
           <div className="admin-profile">
             <div className="avatar">A</div>
             <div className="profile-text">
@@ -878,14 +923,30 @@ export default function App() {
                       ? "Управляйте производителями и брендами."
                       : page === "orders"
                         ? "Принимайте заказы и меняйте их статус."
+                        : page === "customers"
+                          ? "Покупатели и история их заказов."
+                          : page === "settings"
+                            ? "Учётная запись и подключённые сервисы."
                       : "Общая информация о состоянии вашего магазина."}
               </p>
             </div>
 
             <div className="heading-actions">
-              <button className="btn btn-light" onClick={() => void loadData()}>
-                <Activity size={16} /> Обновить данные
+              <button className="btn btn-light" disabled={loading} onClick={handleRefresh}>
+                <Activity size={16} /> {loading ? "Обновляем…" : "Обновить данные"}
               </button>
+
+              {page === "products" && (
+                <button
+                  className="btn btn-light"
+                  onClick={() => {
+                    closeForm();
+                    setExcelVisible(true);
+                  }}
+                >
+                  <FileSpreadsheet size={16} /> Импорт из Excel
+                </button>
+              )}
 
               {page === "products" && vkStatus?.import_ready && (
                 <button className="btn btn-light" onClick={() => void handleImportFromVk()}>
@@ -913,8 +974,10 @@ export default function App() {
             </div>
           </div>
 
+          <div ref={messagesRef} />
+
           {notice && (
-            <div className="alert alert-ok">
+            <div className="alert alert-ok" role="status">
               <div>{notice}</div>
               <button className="more-btn" onClick={() => setNotice("")}>
                 <X size={16} />
@@ -923,7 +986,7 @@ export default function App() {
           )}
 
           {error && (
-            <div className="alert alert-error">
+            <div className="alert alert-error" role="alert">
               <ShieldCheck size={18} />
               <div>{error}</div>
               <button className="more-btn" onClick={() => setError("")}>
@@ -1055,8 +1118,19 @@ export default function App() {
 
           {page === "products" && (
             <>
+              {excelVisible && (
+                <ExcelImport
+                  onClose={() => setExcelVisible(false)}
+                  onImported={(message) => {
+                    setExcelVisible(false);
+                    setNotice(message);
+                    void loadData();
+                  }}
+                />
+              )}
+
               {formVisible && (
-                <section className="panel product-editor">
+                <section className="panel product-editor" ref={editorRef}>
                   <div className="product-editor-header">
                     <div className="editor-title">
                       <div className="editor-icon">
@@ -1331,39 +1405,12 @@ export default function App() {
                             </div>
                           </div>
 
-                          <div className="product-image-preview">
-                            {form.image_url.trim() ? (
-                              <img
-                                src={form.image_url}
-                                alt="Предпросмотр товара"
-                                onError={(e) => {
-                                  e.currentTarget.style.display = "none";
-                                }}
-                              />
-                            ) : (
-                              <div className="image-placeholder">
-                                <Package size={36} />
-                                <span>Предпросмотр фотографии</span>
-                              </div>
-                            )}
-                          </div>
-
-                          <div className="editor-field">
-                            <label htmlFor="product-image">Ссылка на изображение</label>
-                            <input
-                              id="product-image"
-                              type="url"
-                              value={form.image_url}
-                              onChange={(e) =>
-                                setForm((old) => ({ ...old, image_url: e.target.value }))
-                              }
-                              placeholder="https://example.com/image.jpg"
-                              maxLength={500}
-                            />
-                            <span className="field-hint">
-                              Вставьте прямую ссылку на изображение
-                            </span>
-                          </div>
+                          <PhotoField
+                            key={editingId ?? "new"}
+                            value={form.image_url}
+                            onChange={(url) => setForm((old) => ({ ...old, image_url: url }))}
+                            onBusyChange={setPhotoUploading}
+                          />
                         </div>
                       </div>
                     </div>
@@ -1377,10 +1424,16 @@ export default function App() {
                         <button type="button" className="btn btn-light" onClick={closeForm}>
                           Отмена
                         </button>
-                        <button type="submit" className="btn btn-primary" disabled={saving}>
+                        <button
+                          type="submit"
+                          className="btn btn-primary"
+                          disabled={saving || photoUploading}
+                        >
                           {saving
                             ? "Сохранение..."
-                            : editingId !== null
+                            : photoUploading
+                              ? "Загружаем фото…"
+                              : editingId !== null
                               ? "Сохранить изменения"
                               : "Создать товар"}
                         </button>
@@ -1490,13 +1543,28 @@ export default function App() {
                                 >
                                   Изменить
                                 </button>
-                                <button
-                                  className="more-btn"
-                                  title="Деактивировать"
-                                  onClick={() => void handleDeactivateProduct(product.id)}
-                                >
-                                  <X size={17} />
-                                </button>
+                                {product.is_active ? (
+                                  <button
+                                    className="more-btn"
+                                    title="Скрыть из каталога"
+                                    onClick={() => void handleDeactivateProduct(product.id)}
+                                  >
+                                    <X size={17} />
+                                  </button>
+                                ) : (
+                                  product.documents_verified && (
+                                    <button
+                                      className="btn btn-light"
+                                      onClick={() =>
+                                        void handleActivate(() =>
+                                          updateProduct(product.id, { is_active: true })
+                                        )
+                                      }
+                                    >
+                                      Показать
+                                    </button>
+                                  )
+                                )}
                               </div>
                             </td>
                           </tr>
@@ -1531,7 +1599,7 @@ export default function App() {
           {page === "categories" && (
             <>
               {categoryFormVisible && (
-                <section className="panel" style={managementFormStyle}>
+                <section className="panel" style={managementFormStyle} ref={editorRef}>
                   <div style={formHeaderStyle}>
                     <div>
                       <span style={formEyebrowStyle}>КАТАЛОГ</span>
@@ -1674,6 +1742,18 @@ export default function App() {
                                 >
                                   <Pencil size={14} /> Изменить
                                 </button>
+                                {category.is_active === false && (
+                                  <button
+                                    className="btn btn-light"
+                                    onClick={() =>
+                                      void handleActivate(() =>
+                                        updateCategory(category.id, { is_active: true })
+                                      )
+                                    }
+                                  >
+                                    Включить
+                                  </button>
+                                )}
                                 {category.is_active !== false && (
                                   <button
                                     className="more-btn"
@@ -1717,7 +1797,7 @@ export default function App() {
           {page === "brands" && (
             <>
               {brandFormVisible && (
-                <section className="panel" style={managementFormStyle}>
+                <section className="panel" style={managementFormStyle} ref={editorRef}>
                   <div style={formHeaderStyle}>
                     <div>
                       <span style={formEyebrowStyle}>ПРОИЗВОДИТЕЛИ</span>
@@ -1860,6 +1940,18 @@ export default function App() {
                                 >
                                   <Pencil size={14} /> Изменить
                                 </button>
+                                {brand.is_active === false && (
+                                  <button
+                                    className="btn btn-light"
+                                    onClick={() =>
+                                      void handleActivate(() =>
+                                        updateBrand(brand.id, { is_active: true })
+                                      )
+                                    }
+                                  >
+                                    Включить
+                                  </button>
+                                )}
                                 {brand.is_active !== false && (
                                   <button
                                     className="more-btn"
@@ -1899,26 +1991,29 @@ export default function App() {
           {/* ЗАКАЗЫ */}
 
           {page === "orders" && (
-            <Orders onError={setError} onChanged={() => void loadData()} />
+            <Orders
+              refreshKey={refreshKey}
+              initialQuery={ordersQuery}
+              onError={setError}
+              onChanged={() => void loadData()}
+            />
           )}
 
-          {/* ОСТАЛЬНЫЕ РАЗДЕЛЫ */}
+          {/* КЛИЕНТЫ */}
 
-          {page !== "overview" &&
-            page !== "orders" &&
-            page !== "products" &&
-            page !== "categories" &&
-            page !== "brands" && (
-              <section className="panel placeholder-panel">
-                <div className="placeholder-icon">
-                  <Settings size={25} />
-                </div>
-                <h2>Раздел «{pageTitle}»</h2>
-                <p>
-                  Подключим этот раздел после реализации соответствующих API-методов.
-                </p>
-              </section>
-            )}
+          {page === "customers" && (
+            <Customers
+              refreshKey={refreshKey}
+              onError={setError}
+              onOpenOrders={(query) => openPage("orders", query)}
+            />
+          )}
+
+          {/* НАСТРОЙКИ */}
+
+          {page === "settings" && (
+            <SettingsPage admin={admin} vkStatus={vkStatus} onLogout={handleLogout} />
+          )}
 
           <footer className="footer">
             <span>© 2026 VITA STORE</span>
