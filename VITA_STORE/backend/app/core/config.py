@@ -44,6 +44,8 @@ class Settings(BaseSettings):
     telegram_bot_api_key: str = ""
     # Токен бота от @BotFather: проверка подписи Mini App и отправка уведомлений
     telegram_bot_token: str = ""
+    # Прокси для Telegram (общий с ботом), например socks5://адрес:порт
+    tg_proxy_url: str = ""
     # Telegram ID администраторов через запятую: им приходят новые заказы
     telegram_admin_chat_ids: str = ""
     # Адрес Mini App (https://...), показывается в сообщениях бота

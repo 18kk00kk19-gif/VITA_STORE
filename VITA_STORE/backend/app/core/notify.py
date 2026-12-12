@@ -8,14 +8,18 @@ import html
 import json
 import logging
 import secrets
-import urllib.error
+import time
 import urllib.parse
 import urllib.request
+
+import requests
 
 from app.core.config import settings
 from app.schemas.order import STATUS_LABELS
 
 log = logging.getLogger("vita.notify")
+
+SEND_ATTEMPTS = 3
 
 DELIVERY_LABELS = {"courier": "Курьер", "pickup": "Самовывоз", "post": "Почта"}
 PAYMENT_LABELS = {"online": "Онлайн", "transfer": "Перевод"}
@@ -26,20 +30,29 @@ def _call(method: str, payload: dict) -> None:
     if not token:
         return
 
-    request = urllib.request.Request(
-        f"https://api.telegram.org/bot{token}/{method}",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
+    # Через тот же прокси, что и бот: напрямую Telegram с сервера может быть недоступен.
+    # socks5h — имя api.telegram.org тоже определяет прокси.
+    proxy = settings.tg_proxy_url.replace("socks5://", "socks5h://", 1)
 
-    try:
-        with urllib.request.urlopen(request, timeout=10):
-            pass
-    except urllib.error.HTTPError as exc:
-        log.warning("Telegram %s: HTTP %s", method, exc.code)
-    except Exception as exc:  # сеть недоступна, таймаут и т.п.
-        log.warning("Telegram %s: %s", method, type(exc).__name__)
+    for attempt in range(1, SEND_ATTEMPTS + 1):
+        try:
+            response = requests.post(
+                f"https://api.telegram.org/bot{token}/{method}",
+                json=payload,
+                proxies={"https": proxy} if proxy else None,
+                timeout=15,
+            )
+        except requests.ConnectionError as exc:  # прокси иногда обрывает связь
+            log.warning("Telegram %s, попытка %s: %s", method, attempt, type(exc).__name__)
+            if attempt < SEND_ATTEMPTS:
+                time.sleep(attempt * 2)
+        except Exception as exc:
+            log.warning("Telegram %s: %s", method, type(exc).__name__)
+            return
+        else:
+            if not response.ok:
+                log.warning("Telegram %s: HTTP %s", method, response.status_code)
+            return
 
 
 def send_message(chat_id: int, text: str, reply_markup: dict | None = None) -> None:

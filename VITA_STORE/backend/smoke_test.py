@@ -90,6 +90,24 @@ def main() -> int:
     command.upgrade(Config(os.path.join(HERE, "alembic.ini")), "head")
     check("alembic upgrade head", True)
 
+    print("Уведомления")
+    posts: list[dict] = []
+
+    class Reply:
+        ok = True
+
+    def flaky_post(url, **kwargs):
+        posts.append(kwargs)
+        if len(posts) == 1:
+            raise notify.requests.ConnectionError()
+        return Reply()
+
+    real_post, real_proxy = notify.requests.post, notify.settings.tg_proxy_url
+    notify.requests.post, notify.settings.tg_proxy_url = flaky_post, "socks5://proxy:1080"
+    notify.send_message(1, "привет")
+    notify.requests.post, notify.settings.tg_proxy_url = real_post, real_proxy
+    check("идут через прокси и повторяются при обрыве", len(posts) == 2 and posts[1]["proxies"] == {"https": "socks5h://proxy:1080"})
+
     # Перехватываем отправку в Telegram.
     sent: list[tuple[str, dict]] = []
     notify._call = lambda method, payload: sent.append((method, payload))  # type: ignore[assignment]
