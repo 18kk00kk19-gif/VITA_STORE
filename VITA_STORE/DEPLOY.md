@@ -94,6 +94,7 @@ nano backend/.env
 APP_ENV=production
 JWT_SECRET_KEY=<openssl rand -hex 32>
 TELEGRAM_BOT_TOKEN=<токен от BotFather>
+TG_PROXY_URL=<прокси для Telegram-бота, например socks5://адрес:порт>
 TELEGRAM_BOT_API_KEY=<openssl rand -hex 24>
 TELEGRAM_ADMIN_CHAT_IDS=<ваш Telegram ID>
 MINI_APP_URL=https://shop.example.com
