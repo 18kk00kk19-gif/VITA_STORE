@@ -77,12 +77,8 @@ services:
       dockerfile: deploy/Dockerfile.web
     container_name: vita_store_web
     restart: unless-stopped
-    environment:
-      DOMAIN: ${DOMAIN:?Set DOMAIN in root .env}
     ports:
-      - "80:80"
-      - "443:443"
-      - "443:443/udp"
+      - "127.0.0.1:8080:8080"
     volumes:
       - caddy_data:/data
       - caddy_config:/config

@@ -14,6 +14,7 @@ import re
 import tempfile
 
 from aiogram import Bot, Dispatcher, F
+from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
@@ -736,12 +737,21 @@ async def main():
         raise SystemExit('Не задан TELEGRAM_BOT_TOKEN')
 
     store.init_db()
-    bot = Bot(token=token)
+    proxy_url = os.environ.get('TG_PROXY_URL')
+    if not proxy_url:
+        raise SystemExit('Не задан TG_PROXY_URL')
+
+    session = AiohttpSession(proxy=proxy_url)
+    bot = Bot(token=token, session=session)
 
     commands = [BotCommand(command='start', description='Главное меню'),
                 BotCommand(command='catalog', description='Каталог'),
                 BotCommand(command='cart', description='Корзина')]
-    await bot.set_my_commands(commands)
+    try:
+        await bot.set_my_commands(commands)
+        log.info('Основные команды Telegram зарегистрированы')
+    except Exception as e:
+        log.warning('Не удалось зарегистрировать команды Telegram: %s. Продолжаем запуск бота.', e)
     for admin_id in ADMIN_IDS:
         try:
             await bot.set_my_commands(commands + [BotCommand(command='admin', description='Меню администратора')],

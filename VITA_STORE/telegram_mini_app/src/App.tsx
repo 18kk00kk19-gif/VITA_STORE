@@ -39,6 +39,21 @@ import "./extra.css";
 type Tab = "catalog" | "cart" | "orders" | "profile";
 
 function App() {
+  const telegramDebug = (() => {
+    const tg = (window as any).Telegram;
+    const params = tg?.WebView?.initParams;
+    return {
+      telegram: Boolean(tg),
+      webApp: Boolean(tg?.WebApp),
+      launchData: Boolean(params?.tgWebAppData),
+      initData: Boolean(WebApp.initData),
+      globalInitData: Boolean(tg?.WebApp?.initData),
+      globalPlatform: tg?.WebApp?.platform || "unknown",
+      globalVersion: tg?.WebApp?.version || "unknown",
+      platform: WebApp.platform || "unknown",
+      version: WebApp.version || "unknown",
+    };
+  })();
   const [products, setProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [brands, setBrands] = useState<Brand[]>([]);
@@ -369,6 +384,9 @@ function App() {
 
               <h3>Не удалось загрузить магазин</h3>
               <p>{error}</p>
+              <p style={{ fontSize: "12px", opacity: 0.7 }}>
+                Диагностика: {JSON.stringify(telegramDebug)}
+              </p>
 
               <button className="retry-button" onClick={() => void loadStore()}>
                 <RefreshCw size={17} />

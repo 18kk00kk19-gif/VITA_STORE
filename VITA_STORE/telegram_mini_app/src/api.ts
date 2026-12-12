@@ -135,7 +135,9 @@ async function request<T>(
   path: string,
   options: RequestOptions = {}
 ): Promise<T> {
-  const initData = WebApp.initData || "";
+  const telegramInitData =
+    (window as any).Telegram?.WebApp?.initData || "";
+  const initData = telegramInitData || WebApp.initData || "";
 
   if (!initData) {
     throw new Error(
