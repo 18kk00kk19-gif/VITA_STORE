@@ -27,8 +27,10 @@ services:
       # Пароль берём из корневого .env, чтобы не дублировать его в двух файлах.
       DATABASE_URL: postgresql+psycopg://vita_user:${POSTGRES_PASSWORD}@db:5432/vita_store
       UPLOADS_DIR: /app/uploads
+      BOTS_DATA_DIR: /bots-data
     volumes:
       - uploads_data:/app/uploads    # фото товаров, загруженные из админки
+      - ./data/bots:/bots-data       # сюда админка сохраняет QR-код для ботов
     depends_on:
       db:
         condition: service_healthy

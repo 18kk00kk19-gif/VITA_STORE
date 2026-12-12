@@ -51,6 +51,8 @@ class Settings(BaseSettings):
 
     # Папка с фотографиями товаров, загруженными из админ-панели
     uploads_dir: str = "uploads"
+    # Папка данных ботов: туда админ-панель сохраняет QR-код для оплаты
+    bots_data_dir: str = ""
 
     model_config = SettingsConfigDict(
         env_file=".env",

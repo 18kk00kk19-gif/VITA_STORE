@@ -7,10 +7,10 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.dependencies import get_current_admin
-from app.core.security import create_access_token, verify_password
+from app.core.security import create_access_token, hash_password, verify_password
 from app.db import get_db
 from app.models.admin import Admin
-from app.schemas.auth import LoginRequest, TokenResponse, AdminResponse
+from app.schemas.auth import AdminResponse, LoginRequest, PasswordChange, TokenResponse
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
@@ -78,3 +78,26 @@ def get_me(
     admin: Annotated[Admin, Depends(get_current_admin)],
 ):
     return admin
+
+
+@router.post("/change-password", status_code=status.HTTP_204_NO_CONTENT)
+def change_password(
+    data: PasswordChange,
+    request: Request,
+    admin: Annotated[Admin, Depends(get_current_admin)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    ip = _client_ip(request)
+
+    if len(_recent_failures(ip)) >= settings.login_max_attempts:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Слишком много неудачных попыток. Попробуйте позже.",
+        )
+
+    if not verify_password(data.current_password, admin.password_hash):
+        _failed_logins.setdefault(ip, []).append(time.monotonic())
+        raise HTTPException(status_code=400, detail="Текущий пароль указан неверно")
+
+    admin.password_hash = hash_password(data.new_password)
+    db.commit()

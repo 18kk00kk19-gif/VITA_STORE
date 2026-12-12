@@ -158,7 +158,20 @@ function App() {
       .reduce((sum, line) => sum + line.quantity, 0);
   }
 
+  // Сколько ещё можно добавить: остаток общий для всех размеров товара.
+  function canAdd(product: Product): number {
+    if (product.stock === null) return MAX_QUANTITY;
+    return Math.max(0, product.stock - quantityInCart(product.id));
+  }
+
   function addToCart(productId: number, quantity = 1, size: string | null = null) {
+    const product = productMap.get(productId);
+    if (product) quantity = Math.min(quantity, canAdd(product));
+    if (quantity <= 0) return;
+
+    // Начат новый заказ: экран «Заказ принят» больше не нужен.
+    setCompletedOrder(null);
+
     setCart((old) => {
       const existing = old.find(
         (line) => line.productId === productId && line.size === size
@@ -210,6 +223,7 @@ function App() {
     setCheckoutOpen(false);
     setCompletedOrder(order);
     setOrdersRefresh((value) => value + 1);
+    void loadStore();
   }
 
   // Кнопка «Назад» в шапке Telegram закрывает карточку товара и оформление заказа.
@@ -402,10 +416,11 @@ function App() {
             <div className="products-grid">
               {filteredProducts.map((product) => {
                 const inCart = quantityInCart(product.id);
+                const soldOut = product.stock !== null && product.stock <= 0;
 
                 return (
                   <article
-                    className="product-card"
+                    className={`product-card ${soldOut ? "sold-out" : ""}`}
                     key={product.id}
                     onClick={() => openSheet(product)}
                   >
@@ -413,6 +428,7 @@ function App() {
                       {inCart > 0 && (
                         <span className="in-cart-badge">В корзине: {inCart}</span>
                       )}
+                      {soldOut && <span className="sold-out-badge">Нет в наличии</span>}
 
                       {product.image_url ? (
                         <img
@@ -449,6 +465,7 @@ function App() {
                         <button
                           className="add-button"
                           aria-label="Добавить в корзину"
+                          disabled={canAdd(product) === 0}
                           onClick={(event) => {
                             event.stopPropagation();
 
@@ -472,6 +489,10 @@ function App() {
       </>
     );
   }
+
+  const cartExceedsStock = cartItems.some(
+    ({ product }) => product.stock !== null && quantityInCart(product.id) > product.stock
+  );
 
   function renderCart() {
     if (completedOrder) {
@@ -547,6 +568,11 @@ function App() {
                   <strong>{product.name}</strong>
                   {size && <span>Размер: {size}</span>}
                   <span>{formatPrice(product.price, product.currency)}</span>
+                  {product.stock !== null && quantityInCart(product.id) > product.stock && (
+                    <span className="stock-warning">
+                      {product.stock > 0 ? `Осталось только ${product.stock} шт.` : "Нет в наличии"}
+                    </span>
+                  )}
 
                   <div className="stepper">
                     <button
@@ -560,7 +586,7 @@ function App() {
 
                     <button
                       onClick={() => setLineQuantity(product.id, size, quantity + 1)}
-                      disabled={quantity >= MAX_QUANTITY}
+                      disabled={quantity >= MAX_QUANTITY || canAdd(product) === 0}
                       aria-label="Больше"
                     >
                       <Plus size={15} />
@@ -585,9 +611,10 @@ function App() {
 
             <button
               className="primary-button"
+              disabled={cartExceedsStock}
               onClick={() => setCheckoutOpen(true)}
             >
-              Оформить заказ
+              {cartExceedsStock ? "Уменьшите количество" : "Оформить заказ"}
             </button>
           </>
         )}
@@ -701,6 +728,12 @@ function App() {
               </div>
             )}
 
+            {sheetProduct.stock !== null && sheetProduct.stock <= 5 && (
+              <p className="stock-warning">
+                {sheetProduct.stock > 0 ? `Осталось ${sheetProduct.stock} шт.` : "Нет в наличии"}
+              </p>
+            )}
+
             <div className="sheet-actions">
               <div className="stepper">
                 <button
@@ -713,6 +746,7 @@ function App() {
                 <span>{sheetQty}</span>
 
                 <button
+                  disabled={sheetQty >= Math.min(MAX_QUANTITY, canAdd(sheetProduct))}
                   onClick={() => setSheetQty((q) => Math.min(MAX_QUANTITY, q + 1))}
                   aria-label="Больше"
                 >
@@ -722,15 +756,22 @@ function App() {
 
               <button
                 className="primary-button"
-                disabled={sheetProduct.sizes.length > 0 && sheetSize === null}
+                disabled={
+                  canAdd(sheetProduct) === 0 ||
+                  (sheetProduct.sizes.length > 0 && sheetSize === null)
+                }
                 onClick={() => {
                   addToCart(sheetProduct.id, sheetQty, sheetSize);
                   setSheetProduct(null);
                 }}
               >
-                {sheetProduct.sizes.length > 0 && sheetSize === null
-                  ? "Выберите размер"
-                  : "В корзину"}{" "}
+                {canAdd(sheetProduct) === 0
+                  ? sheetProduct.stock !== null && sheetProduct.stock > 0
+                    ? "Всё уже в корзине"
+                    : "Нет в наличии"
+                  : sheetProduct.sizes.length > 0 && sheetSize === null
+                    ? "Выберите размер"
+                    : "В корзину"}{" "}
                 ·{" "}
                 {formatPrice(
                   Number(sheetProduct.price) * sheetQty,

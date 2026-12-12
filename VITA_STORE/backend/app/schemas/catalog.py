@@ -1,5 +1,6 @@
 
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -66,6 +67,7 @@ class ProductCreate(BaseModel):
     category_id: int | None = None
     brand_id: int | None = None
     sizes: list[str] | None = None
+    stock: int | None = Field(default=None, ge=0, le=1_000_000)
 
     @field_validator("sizes")
     @classmethod
@@ -91,6 +93,7 @@ class ProductUpdate(BaseModel):
     is_active: bool | None = None
     documents_verified: bool | None = None
     sizes: list[str] | None = None
+    stock: int | None = Field(default=None, ge=0, le=1_000_000)
 
     @field_validator("sizes")
     @classmethod
@@ -112,6 +115,7 @@ class ProductOut(BaseModel):
     is_active: bool = False
     documents_verified: bool = False
     sizes: list[str] = Field(default_factory=list)
+    stock: int | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -143,3 +147,12 @@ class ProductImportOut(BaseModel):
     errors: list[ImportRowError]
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class ProductBulkAction(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=2000)
+    action: Literal["publish", "hide"]
+
+
+class ProductBulkOut(BaseModel):
+    changed: int

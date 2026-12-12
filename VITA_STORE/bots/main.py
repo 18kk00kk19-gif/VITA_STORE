@@ -202,14 +202,14 @@ _photo_cache = {}   # путь к файлу -> вложение VK (чтобы 
 def write_massage_with_photo(sender, massage, photo_path, keyboard=None):
     """Отправляет сообщение с фото (фото загружается в VK один раз)."""
     try:
-        attachment = _photo_cache.get(photo_path)
+        cache_key = (photo_path, os.path.getmtime(photo_path))   # файл заменили — загрузим заново
+        attachment = _photo_cache.get(cache_key)
         if attachment is None:
             photo = upload.photo_messages(photos=photo_path)[0]
             attachment = f"photo{photo['owner_id']}_{photo['id']}"
-            _photo_cache[photo_path] = attachment
+            _photo_cache[cache_key] = attachment
         write_massage(sender, massage, keyboard, attachment)
     except Exception as e:
-        _photo_cache.pop(photo_path, None)
         print(f'Ошибка отправки фото: {e}')
         # Если фото не ушло, отправляем хотя бы текст
         write_massage(sender, massage, keyboard)

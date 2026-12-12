@@ -10,6 +10,7 @@ from app.core.config import settings
 from app.core.dependencies import require_admin, require_telegram_bot
 from app.db import get_db
 from app.models import Order, OrderItem, Product
+from app.services import stock
 from app.schemas.order import (
     ALLOWED_TRANSITIONS,
     STATUS_LABELS,
@@ -66,6 +67,7 @@ def create_order_record(
     telegram_user: dict | None = None,
     vk_user_id: int | None = None,
     payment_proof: str | None = None,
+    already_paid: bool = False,
 ) -> tuple[Order, bool]:
     """Сохраняет заказ. Возвращает (заказ, создан_ли_новый).
 
@@ -118,6 +120,8 @@ def create_order_record(
                 line_total=line_total,
             )
         )
+
+    stock.take(db, order_items, allow_oversell=already_paid)
 
     username = (telegram_user or {}).get("username")
 
@@ -232,7 +236,11 @@ def apply_status(
     background: BackgroundTasks,
     notify_customer: bool = True,
 ) -> Order:
+    # Блокируем заказ: двойное нажатие «Отменить» не вернёт товар на склад дважды.
+    db.refresh(order, with_for_update=True)
+
     if new_status == order.status:
+        db.rollback()
         return order
 
     if new_status not in ALLOWED_TRANSITIONS.get(order.status, set()):
@@ -243,6 +251,11 @@ def apply_status(
                 f"в «{STATUS_LABELS.get(new_status, new_status)}»"
             ),
         )
+
+    if new_status == "cancelled":
+        stock.give_back(db, order.items)
+    elif order.status == "cancelled":
+        stock.take(db, order.items)
 
     order.status = new_status
     db.commit()

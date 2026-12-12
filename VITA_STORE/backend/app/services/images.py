@@ -24,12 +24,8 @@ def uploads_path() -> Path:
     return path
 
 
-def save_image(content: bytes) -> str:
-    """Проверяет фото, приводит к JPEG до 1600 px и сохраняет. Возвращает имя файла.
-
-    Файл всегда пересохраняется: на диск не попадает ничего, кроме самой картинки,
-    а вместе с метаданными удаляются и координаты съёмки.
-    """
+def read_image(content: bytes) -> Image.Image:
+    """Проверяет файл и возвращает картинку RGB со стороной до 1600 px."""
     if not content:
         raise ImageError("Файл пустой")
     if len(content) > MAX_UPLOAD_BYTES:
@@ -51,6 +47,7 @@ def save_image(content: bytes) -> str:
                 image.paste(rgba, mask=rgba.getchannel("A"))
             else:
                 image = image.convert("RGB")
+            return image
     except ImageError:
         raise
     except UnidentifiedImageError:
@@ -58,8 +55,21 @@ def save_image(content: bytes) -> str:
     except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
         raise ImageError("Не удалось прочитать фото: файл повреждён") from None
 
+
+def to_png(content: bytes) -> bytes:
     buffer = io.BytesIO()
-    image.save(buffer, "JPEG", quality=85, optimize=True)
+    read_image(content).save(buffer, "PNG", optimize=True)
+    return buffer.getvalue()
+
+
+def save_image(content: bytes) -> str:
+    """Сохраняет фото как JPEG и возвращает имя файла.
+
+    Файл всегда пересохраняется: на диск не попадает ничего, кроме самой картинки,
+    а вместе с метаданными удаляются и координаты съёмки.
+    """
+    buffer = io.BytesIO()
+    read_image(content).save(buffer, "JPEG", quality=85, optimize=True)
     data = buffer.getvalue()
 
     # Имя по содержимому: повторная загрузка того же фото не создаёт копию.

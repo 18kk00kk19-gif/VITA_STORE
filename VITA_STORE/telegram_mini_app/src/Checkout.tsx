@@ -48,8 +48,6 @@ export default function Checkout({
   const [delivery, setDelivery] =
     useState<OrderPayload["delivery_method"]>("courier");
   const [address, setAddress] = useState(saved.address);
-  const [payment, setPayment] =
-    useState<OrderPayload["payment_method"]>("transfer");
   const [comment, setComment] = useState("");
 
   const [submitting, setSubmitting] = useState(false);
@@ -93,7 +91,7 @@ export default function Checkout({
       phone: phone.trim(),
       city: city.trim(),
       delivery_method: delivery,
-      payment_method: payment,
+      payment_method: "transfer",
       address: needsAddress ? address.trim() : null,
       comment: comment.trim() || null,
       items: items.map((item) => ({
@@ -205,19 +203,10 @@ export default function Checkout({
           </label>
         )}
 
-        <label className="form-field">
-          Оплата
-          <select
-            value={payment}
-            onChange={(e) =>
-              setPayment(e.target.value as OrderPayload["payment_method"])
-            }
-          >
-            <option value="transfer">Переводом</option>
-            <option value="online">Онлайн</option>
-          </select>
-          <small>Способ и реквизиты оплаты мы уточним после подтверждения заказа.</small>
-        </label>
+        <div className="form-field">
+          Оплата переводом
+          <small>Реквизиты пришлём после подтверждения заказа.</small>
+        </div>
 
         <label className="form-field">
           Комментарий

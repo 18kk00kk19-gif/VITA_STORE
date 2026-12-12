@@ -8,10 +8,11 @@ from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 
 from openpyxl import Workbook, load_workbook
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Font
 from openpyxl.utils.exceptions import InvalidFileException
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.models import Brand, Category, Product
 from app.schemas.catalog import clean_sizes
@@ -20,7 +21,7 @@ MAX_FILE_BYTES = 5 * 1024 * 1024
 MAX_ROWS = 2000
 MAX_PRICE = Decimal("99999999.99")
 
-COLUMNS = ["Название", "Артикул", "Цена", "Описание", "Категория", "Бренд", "Размеры", "Фото"]
+COLUMNS = ["Название", "Артикул", "Цена", "Описание", "Категория", "Бренд", "Размеры", "Остаток", "Фото"]
 
 # Заголовок столбца (в нижнем регистре) -> поле
 HEADERS = {
@@ -31,6 +32,7 @@ HEADERS = {
     "категория": "category", "category": "category",
     "бренд": "brand", "производитель": "brand", "brand": "brand",
     "размеры": "sizes", "размер": "sizes", "sizes": "sizes",
+    "остаток": "stock", "количество": "stock", "stock": "stock",
     "фото": "image_url", "ссылка на фото": "image_url", "изображение": "image_url", "image_url": "image_url",
 }
 
@@ -100,6 +102,13 @@ def parse_price(value) -> Decimal:
     if not 0 <= price <= MAX_PRICE:
         raise RowError("Цена вне допустимых границ")
     return price
+
+
+def parse_stock(value) -> int:
+    text = cell_text(value).replace(" ", "")
+    if not text.isdecimal() or int(text) > 1_000_000:
+        raise RowError(f"Остаток должен быть целым числом от 0, а указано «{cell_text(value)[:30]}»")
+    return int(text)
 
 
 def read_rows(content: bytes) -> list[tuple[int, dict]]:
@@ -185,6 +194,8 @@ def import_products(db: Session, content: bytes, dry_run: bool = False) -> Impor
                 changes["price"] = price
             if image_url:
                 changes["image_url"] = image_url
+            if "stock" in values:
+                changes["stock"] = parse_stock(values["stock"])
             if "description" in values:
                 changes["description"] = cell_text(values["description"])
             if "sizes" in values:
@@ -274,16 +285,48 @@ def import_products(db: Session, content: bytes, dry_run: bool = False) -> Impor
     return result
 
 
+def export_products(db: Session) -> bytes:
+    products = db.scalars(
+        select(Product).options(joinedload(Product.category), joinedload(Product.brand)).order_by(Product.id)
+    )
+    return build_workbook([
+        (
+            product.name,
+            product.sku,
+            product.price,
+            product.description,
+            product.category.name if product.category else None,
+            product.brand.name if product.brand else None,
+            ", ".join(product.sizes or []),
+            # Перепродажу (минус) в файл не пишем: импорт принимает остаток от нуля.
+            max(product.stock, 0) if product.stock is not None else None,
+            product.image_url,
+        )
+        for product in products
+    ])
+
+
 def build_template() -> bytes:
+    return build_workbook([])
+
+
+def build_workbook(rows: list[tuple]) -> bytes:
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = "Товары"
     sheet.append(COLUMNS)
     for cell in sheet[1]:
         cell.font = Font(bold=True)
-    for letter, width in zip("ABCDEFGH", (32, 16, 12, 44, 20, 20, 20, 44)):
+    for letter, width in zip("ABCDEFGHI", (32, 16, 12, 44, 20, 20, 20, 12, 44)):
         sheet.column_dimensions[letter].width = width
-    for row in range(2, 502):
+    for number, values in enumerate(rows, start=2):
+        for column, value in enumerate(values, start=1):
+            if isinstance(value, str):
+                value = ILLEGAL_CHARACTERS_RE.sub("", value)
+            cell = sheet.cell(row=number, column=column, value=value)
+            if isinstance(value, str):
+                cell.data_type = "s"  # текст вида «=...» не должен стать формулой
+    for row in range(2, max(502, len(rows) + 102)):
         # Текстовый формат: артикулы вида 00123 не теряют нули.
         sheet.cell(row=row, column=2).number_format = "@"
         sheet.cell(row=row, column=7).number_format = "@"
@@ -297,6 +340,7 @@ def build_template() -> bytes:
         ("Цена", "Обязательно для нового товара. Например: 1290 или 1290,50"),
         ("Категория, Бренд", "Если такого названия ещё нет, оно будет создано"),
         ("Размеры", "Через запятую: 40, 41, 42"),
+        ("Остаток", "Целое число. Пусто: учёт не ведётся, товар продаётся без ограничений"),
         ("Фото", "Ссылка https://… Фото файлом добавляется в карточке товара"),
         ("", ""),
         ("Важно", "Пустая ячейка не стирает данные существующего товара"),

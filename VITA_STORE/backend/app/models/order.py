@@ -4,6 +4,7 @@ from decimal import Decimal
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     DateTime,
     ForeignKey,
     Integer,
@@ -118,5 +119,7 @@ class OrderItem(Base):
     unit_price: Mapped[Decimal] = mapped_column(Numeric(10, 2))
     quantity: Mapped[int] = mapped_column(Integer)
     line_total: Mapped[Decimal] = mapped_column(Numeric(10, 2))
+    # Списал ли заказ остаток: при отмене возвращаем только списанное
+    stock_taken: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
     order: Mapped[Order] = relationship(back_populates="items")

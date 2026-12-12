@@ -8,6 +8,7 @@ import {
   Boxes,
   Building2,
   ClipboardList,
+  Download,
   FileSpreadsheet,
   Leaf,
   LayoutDashboard,
@@ -39,6 +40,8 @@ import {
   getVkStatus,
   importFromVk,
   resyncProductVk,
+  bulkProducts,
+  downloadCatalog,
   createCategory,
   updateCategory,
   deactivateCategory,
@@ -65,9 +68,11 @@ import type {
 
 import Customers from "./Customers";
 import ExcelImport from "./ExcelImport";
+import Inventory from "./Inventory";
 import Orders from "./Orders";
 import PhotoField from "./PhotoField";
 import SettingsPage from "./SettingsPage";
+import { StockBadge } from "./StockBadge";
 
 type Page =
   | "overview"
@@ -75,6 +80,7 @@ type Page =
   | "categories"
   | "brands"
   | "orders"
+  | "inventory"
   | "customers"
   | "settings";
 
@@ -90,6 +96,26 @@ interface ProductForm {
   is_active: boolean;
   documents_verified: boolean;
   sizes: string;
+  stock: string;
+}
+
+type ProductFilter = "all" | "published" | "draft" | "hidden" | "nophoto";
+
+const PRODUCT_FILTERS: { value: ProductFilter; label: string }[] = [
+  { value: "all", label: "Все" },
+  { value: "published", label: "Опубликованы" },
+  { value: "draft", label: "Черновики" },
+  { value: "hidden", label: "Скрыты" },
+  { value: "nophoto", label: "Без фото" },
+];
+
+function matchesFilter(product: Product, filter: ProductFilter) {
+  const published = product.is_active && product.documents_verified;
+  if (filter === "published") return published;
+  if (filter === "draft") return !product.documents_verified;
+  if (filter === "hidden") return product.documents_verified && !product.is_active;
+  if (filter === "nophoto") return !product.image_url;
+  return true;
 }
 
 interface CategoryForm {
@@ -116,6 +142,7 @@ const emptyForm: ProductForm = {
   is_active: false,
   documents_verified: false,
   sizes: "",
+  stock: "",
 };
 
 const emptyCategoryForm: CategoryForm = {
@@ -136,6 +163,7 @@ const nav = [
   { id: "categories", label: "Категории", icon: Tags },
   { id: "brands", label: "Бренды", icon: Building2 },
   { id: "orders", label: "Заказы", icon: ClipboardList },
+  { id: "inventory", label: "Склад", icon: Boxes },
   { id: "customers", label: "Клиенты", icon: Users },
   { id: "settings", label: "Настройки", icon: Settings },
 ] as const;
@@ -205,6 +233,12 @@ export default function App() {
   const [categoryForm, setCategoryForm] = useState<CategoryForm>(emptyCategoryForm);
 
   const [photoUploading, setPhotoUploading] = useState(false);
+  const [productFilter, setProductFilter] = useState<ProductFilter>("all");
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [initialStock, setInitialStock] = useState("");
+  const [newOrders, setNewOrders] = useState(false);
+  const lastOrderTotal = useRef<number | null>(null);
   const [excelVisible, setExcelVisible] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [ordersQuery, setOrdersQuery] = useState("");
@@ -229,6 +263,14 @@ export default function App() {
   const [editingBrandId, setEditingBrandId] = useState<number | null>(null);
   const [brandForm, setBrandForm] = useState<BrandForm>(emptyBrandForm);
 
+  const applyOrderStats = useCallback((stats: OrderStats) => {
+    if (lastOrderTotal.current !== null && stats.total_orders > lastOrderTotal.current) {
+      setNewOrders(true);
+    }
+    lastOrderTotal.current = stats.total_orders;
+    setOrderStats(stats);
+  }, []);
+
   async function loadData() {
     setLoading(true);
     setError("");
@@ -244,7 +286,7 @@ export default function App() {
       ]);
 
       if (results[5].status === "fulfilled") {
-        setOrderStats(results[5].value);
+        applyOrderStats(results[5].value);
       } else {
         setOrderStats(null);
       }
@@ -295,9 +337,26 @@ export default function App() {
     }
   }
 
+  // Раз в минуту проверяем, не пришли ли новые заказы, чтобы не обновлять страницу вручную.
+  useEffect(() => {
+    if (!admin) return;
+
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      getOrderStats()
+        .then(applyOrderStats)
+        .catch(() => undefined); // следующая попытка через минуту
+    }, 60_000);
+
+    return () => window.clearInterval(timer);
+  }, [admin, applyOrderStats]);
+
   // Заказы и клиенты загружаются в своих разделах, поэтому обновляем и их.
   function handleRefresh() {
     setNotice("");
+    setNewOrders(false);
+    // Список заказов сейчас обновится сам, отдельно сообщать о новых не нужно.
+    if (page === "orders") lastOrderTotal.current = null;
     setRefreshKey((old) => old + 1);
     void loadData();
   }
@@ -305,6 +364,8 @@ export default function App() {
   function openPage(next: Page, query = "") {
     setOrdersQuery(query);
     setPage(next);
+    setSelected(new Set());
+    if (next === "orders") setNewOrders(false);
     setError("");
     setNotice("");
   }
@@ -386,6 +447,7 @@ export default function App() {
   function openCreateForm() {
     setEditingId(null);
     setForm(emptyForm);
+    setInitialStock("");
     setExcelVisible(false);
     setFormVisible(true);
     setFormOpened((old) => old + 1);
@@ -407,7 +469,9 @@ export default function App() {
       is_active: Boolean(product.is_active),
       documents_verified: Boolean(product.documents_verified),
       sizes: (product.sizes ?? []).join(", "),
+      stock: product.stock === null ? "" : String(product.stock),
     });
+    setInitialStock(product.stock === null ? "" : String(product.stock));
 
     setExcelVisible(false);
     setFormVisible(true);
@@ -436,6 +500,14 @@ export default function App() {
       return;
     }
 
+    const stock = form.stock.trim();
+    const stockChanged = stock !== initialStock;
+
+    if (stockChanged && stock !== "" && !/^\d{1,7}$/.test(stock)) {
+      setError("Остаток должен быть целым числом от 0");
+      return;
+    }
+
     if (form.is_active && !form.documents_verified) {
       setError("Нельзя показывать товар в каталоге без подтверждения документов");
       return;
@@ -459,6 +531,9 @@ export default function App() {
           .split(/[,;]/)
           .map((item) => item.trim())
           .filter(Boolean),
+        // Только если остаток меняли: иначе затёрли бы списания по заказам,
+        // пришедшим, пока форма была открыта.
+        ...(stockChanged ? { stock: stock === "" ? null : Number(stock) } : {}),
       };
 
       const publication = {
@@ -534,6 +609,39 @@ export default function App() {
     } catch (e) {
       setError(e instanceof Error ? e.message : "Не удалось импортировать товары из ВК");
       setLoading(false);
+    }
+  }
+
+  async function handleBulk(action: "publish" | "hide") {
+    const ids = filteredProducts.filter((item) => selected.has(item.id)).map((item) => item.id);
+    const question =
+      action === "publish"
+        ? `Опубликовать товары (${ids.length})? Этим вы подтверждаете, что документы на них проверены.`
+        : `Скрыть из каталога товары (${ids.length})?`;
+
+    if (!window.confirm(question)) return;
+
+    setBulkBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const { changed } = await bulkProducts(ids, action);
+      setSelected(new Set());
+      await loadData();
+      setNotice(`${action === "publish" ? "Опубликовано" : "Скрыто"} товаров: ${changed}`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Не удалось изменить товары");
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
+  async function handleExport() {
+    setError("");
+    try {
+      await downloadCatalog();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Не удалось выгрузить каталог");
     }
   }
 
@@ -738,14 +846,18 @@ export default function App() {
   const filteredProducts = useMemo(() => {
     const q = search.trim().toLocaleLowerCase("ru");
 
-    if (!q) return products;
-
-    return products.filter((product) =>
-      [product.name, product.sku, product.slug].some((value) =>
-        (value || "").toLocaleLowerCase("ru").includes(q)
-      )
+    return products.filter(
+      (product) =>
+        matchesFilter(product, productFilter) &&
+        (!q ||
+          [product.name, product.sku, product.slug].some((value) =>
+            (value || "").toLocaleLowerCase("ru").includes(q)
+          ))
     );
-  }, [products, search]);
+  }, [products, search, productFilter]);
+
+  const selectedCount = filteredProducts.filter((item) => selected.has(item.id)).length;
+  const allSelected = filteredProducts.length > 0 && selectedCount === filteredProducts.length;
 
   const filteredCategories = useMemo(() => {
     const q = categorySearch.trim().toLocaleLowerCase("ru");
@@ -876,6 +988,11 @@ export default function App() {
               >
                 <Icon size={18} />
                 <span>{item.label}</span>
+                {item.id === "orders" && orderStats !== null && orderStats.pending_count > 0 && (
+                  <span className="nav-count" title="Новые заказы">
+                    {orderStats.pending_count}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -923,6 +1040,8 @@ export default function App() {
                       ? "Управляйте производителями и брендами."
                       : page === "orders"
                         ? "Принимайте заказы и меняйте их статус."
+                        : page === "inventory"
+                          ? "Сколько товара в наличии и что пора заказать."
                         : page === "customers"
                           ? "Покупатели и история их заказов."
                           : page === "settings"
@@ -945,6 +1064,12 @@ export default function App() {
                   }}
                 >
                   <FileSpreadsheet size={16} /> Импорт из Excel
+                </button>
+              )}
+
+              {page === "products" && (
+                <button className="btn btn-light" onClick={() => void handleExport()}>
+                  <Download size={16} /> Выгрузить в Excel
                 </button>
               )}
 
@@ -975,6 +1100,21 @@ export default function App() {
           </div>
 
           <div ref={messagesRef} />
+
+          {newOrders && (
+            <div className="alert alert-ok" role="status">
+              <div>Появились новые заказы</div>
+              <button
+                className="btn btn-light"
+                onClick={() => {
+                  setRefreshKey((old) => old + 1);
+                  openPage("orders");
+                }}
+              >
+                Показать
+              </button>
+            </div>
+          )}
 
           {notice && (
             <div className="alert alert-ok" role="status">
@@ -1348,6 +1488,22 @@ export default function App() {
                               выберет размер при заказе, он же попадёт в описание ВК Маркета.
                             </span>
                           </div>
+
+                          <div className="editor-field">
+                            <label htmlFor="product-stock">Остаток на складе</label>
+                            <input
+                              id="product-stock"
+                              inputMode="numeric"
+                              value={form.stock}
+                              onChange={(e) =>
+                                setForm((old) => ({ ...old, stock: e.target.value }))
+                              }
+                              placeholder="Не ограничен"
+                            />
+                            <span className="field-hint">
+                              Списывается при заказе, возвращается при отмене. Пусто: учёт не ведётся
+                            </span>
+                          </div>
                         </div>
 
                         <div className="editor-section">
@@ -1460,16 +1616,65 @@ export default function App() {
                   </div>
                 </div>
 
+                <div className="orders-filters">
+                  {PRODUCT_FILTERS.map((item) => (
+                    <button
+                      key={item.value}
+                      className={`orders-filter ${productFilter === item.value ? "active" : ""}`}
+                      onClick={() => setProductFilter(item.value)}
+                    >
+                      {item.label} ·{" "}
+                      {products.filter((product) => matchesFilter(product, item.value)).length}
+                    </button>
+                  ))}
+                </div>
+
+                {selectedCount > 0 && (
+                  <div className="bulk-bar">
+                    <span>Выбрано: {selectedCount}</span>
+                    <button
+                      className="btn btn-primary"
+                      disabled={bulkBusy}
+                      onClick={() => void handleBulk("publish")}
+                    >
+                      Опубликовать
+                    </button>
+                    <button
+                      className="btn btn-light"
+                      disabled={bulkBusy}
+                      onClick={() => void handleBulk("hide")}
+                    >
+                      Скрыть
+                    </button>
+                    <button className="btn btn-light" onClick={() => setSelected(new Set())}>
+                      Снять выбор
+                    </button>
+                  </div>
+                )}
+
                 {loading ? (
                   <div className="empty-state">Загружаем каталог…</div>
                 ) : (
                   <div className="table-wrap">
-                    <table>
+                    <table className="products-table">
                       <thead>
                         <tr>
+                          <th>
+                            <input
+                              type="checkbox"
+                              aria-label="Выбрать все товары"
+                              checked={allSelected}
+                              onChange={() =>
+                                setSelected(
+                                  allSelected ? new Set() : new Set(filteredProducts.map((p) => p.id))
+                                )
+                              }
+                            />
+                          </th>
                           <th>ТОВАР</th>
                           <th>АРТИКУЛ</th>
                           <th>ЦЕНА</th>
+                          <th>ОСТАТОК</th>
                           <th>СТАТУС</th>
                           <th>ВК МАРКЕТ</th>
                           <th>ДЕЙСТВИЯ</th>
@@ -1478,6 +1683,20 @@ export default function App() {
                       <tbody>
                         {filteredProducts.map((product) => (
                           <tr key={product.id}>
+                            <td>
+                              <input
+                                type="checkbox"
+                                aria-label={`Выбрать: ${product.name}`}
+                                checked={selected.has(product.id)}
+                                onChange={() =>
+                                  setSelected((old) => {
+                                    const next = new Set(old);
+                                    if (!next.delete(product.id)) next.add(product.id);
+                                    return next;
+                                  })
+                                }
+                              />
+                            </td>
                             <td>
                               <div className="product-cell">
                                 <div className="product-thumb">
@@ -1496,6 +1715,9 @@ export default function App() {
                             <td className="sku">{product.sku || "—"}</td>
                             <td className="price">
                               {money(product.price, product.currency)}
+                            </td>
+                            <td>
+                              <StockBadge stock={product.stock} />
                             </td>
                             <td>
                               {product.is_active && product.documents_verified ? (
@@ -1572,7 +1794,7 @@ export default function App() {
 
                         {filteredProducts.length === 0 && (
                           <tr>
-                            <td colSpan={6}>
+                            <td colSpan={8}>
                               <div className="empty-state">
                                 {products.length
                                   ? "По вашему запросу ничего не найдено"
@@ -1999,6 +2221,19 @@ export default function App() {
             />
           )}
 
+          {/* СКЛАД */}
+
+          {page === "inventory" && (
+            <Inventory
+              products={products}
+              loading={loading}
+              onError={setError}
+              onSaved={(saved) =>
+                setProducts((old) => old.map((item) => (item.id === saved.id ? saved : item)))
+              }
+            />
+          )}
+
           {/* КЛИЕНТЫ */}
 
           {page === "customers" && (
@@ -2012,7 +2247,13 @@ export default function App() {
           {/* НАСТРОЙКИ */}
 
           {page === "settings" && (
-            <SettingsPage admin={admin} vkStatus={vkStatus} onLogout={handleLogout} />
+            <SettingsPage
+              admin={admin}
+              vkStatus={vkStatus}
+              onLogout={handleLogout}
+              onNotice={setNotice}
+              onError={setError}
+            />
           )}
 
           <footer className="footer">

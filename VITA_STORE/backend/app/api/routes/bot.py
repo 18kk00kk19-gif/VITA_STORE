@@ -22,6 +22,7 @@ from app.core.dependencies import require_telegram_bot
 from app.db import get_db
 from app.models import Order, Product
 from app.schemas.order import BotOrderCreate, OrderOut, OrderStatusUpdate
+from app.services.stock import in_stock
 from app.services.articles import bot_article, find_by_article
 
 router = APIRouter(
@@ -64,9 +65,11 @@ def bot_products(
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
 ):
+    # Распроданное в ботах не показываем: там покупатель платит до создания заказа.
     statement = select(Product).where(
         Product.is_active.is_(True),
         Product.documents_verified.is_(True),
+        in_stock(),
     )
 
     if q and q.strip():
@@ -86,7 +89,7 @@ def bot_product(
 ):
     product = find_by_article(db, article)
 
-    if product is None:
+    if product is None or product.stock is not None and product.stock <= 0:
         raise HTTPException(status_code=404, detail="Товар не найден")
 
     return to_bot_product(product)
@@ -100,6 +103,7 @@ def bot_product_by_vk_id(vk_id: int, db: Session = Depends(get_db)):
             Product.vk_id == vk_id,
             Product.is_active.is_(True),
             Product.documents_verified.is_(True),
+            in_stock(),
         )
     )
 
@@ -144,6 +148,7 @@ def bot_create_order(
         telegram_user=None if is_vk else {"id": payload.user_id, "username": payload.username},
         vk_user_id=payload.user_id if is_vk else None,
         payment_proof=payload.payment_proof,
+        already_paid=True,
     )
 
     if created:

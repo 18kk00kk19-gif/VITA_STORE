@@ -15,6 +15,7 @@ from app.api.routes import (
     bot,
     vk,
     uploads,
+    shop_settings,
 )
 from app.services.images import uploads_path
 
@@ -48,6 +49,7 @@ app.include_router(auth.router, prefix=prefix)
 app.include_router(bot.router, prefix=prefix)
 app.include_router(vk.router, prefix=prefix)
 app.include_router(uploads.router, prefix=prefix)
+app.include_router(shop_settings.router, prefix=prefix)
 
 # Загруженные фото открыты всем: их показывают Mini App, Telegram и ВК.
 app.mount(f"{prefix}/uploads/files", StaticFiles(directory=uploads_path()), name="uploads")

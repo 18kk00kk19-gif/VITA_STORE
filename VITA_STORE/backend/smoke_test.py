@@ -40,6 +40,7 @@ os.environ.update(
         "TELEGRAM_ADMIN_CHAT_IDS": str(ADMIN_TG_ID),
         "VK_GROUP_TOKEN": "vk-group-token-for-smoke",
         "UPLOADS_DIR": f"{TMP}/uploads",
+        "BOTS_DATA_DIR": TMP,
         "MINI_APP_URL": "https://shop.example.com/app",
     }
 )
@@ -443,6 +444,84 @@ def main() -> int:
     client.put(f"{API}/categories/{used}", json={"is_active": False}, headers=admin_h)
     check("товар в отключённой категории можно править", client.put(f"{API}/products/{after['1001']['id']}", json={"category_id": used, "price": "10"}, headers=admin_h).status_code == 200)
     check("категорию можно включить обратно", client.put(f"{API}/categories/{used}", json={"is_active": True}, headers=admin_h).json()["is_active"] is True)
+
+    print("Остатки")
+
+    def put_product(**fields):
+        return client.put(f"{API}/products/{stock_id}", json=fields, headers=admin_h)
+
+    def left():
+        return next(p["stock"] for p in client.get(f"{API}/products/admin/all", headers=admin_h).json() if p["id"] == stock_id)
+
+    stock_id = client.post(f"{API}/products", json={"name": "Складской", "slug": "stock-item", "sku": "ST-1", "price": "100", "stock": 3}, headers=admin_h).json()["id"]
+    put_product(documents_verified=True, is_active=True)
+    walker = make_init_data(7001, "walker")
+
+    def buy(quantity, key, headers=walker):
+        body = dict(order_body, items=[{"product_id": stock_id, "quantity": quantity}])
+        return client.post(f"{API}/telegram/orders", json=body, headers={**headers, "X-Idempotency-Key": key})
+
+    check("больше остатка купить нельзя (409)", buy(4, "stock-key-1").status_code == 409 and left() == 3)
+    first = buy(2, "stock-key-2")
+    check("заказ списывает остаток", first.status_code == 201 and left() == 1, first.text)
+    check("повтор заказа не списывает дважды", buy(2, "stock-key-2").status_code == 201 and left() == 1)
+
+    def set_order(order_id, value):
+        return client.patch(f"{API}/orders/{order_id}/status", json={"status": value}, headers=admin_h)
+
+    set_order(first.json()["id"], "cancelled")
+    check("отмена возвращает остаток", left() == 3)
+    set_order(first.json()["id"], "cancelled")
+    check("повторная отмена не возвращает дважды", left() == 3)
+    put_product(stock=1)
+    check("вернуть заказ без товара на складе нельзя", set_order(first.json()["id"], "pending").status_code == 409 and left() == 1)
+    put_product(stock=2)
+    check("возврат заказа в работу списывает снова", set_order(first.json()["id"], "pending").status_code == 200 and left() == 0)
+
+    check("распроданного нет у ботов", all(p["id"] != stock_id for p in client.get(f"{API}/bot/products", headers=bot_h).json()))
+    check("и по артикулу -> 404", client.get(f"{API}/bot/product?article=ST-1", headers=bot_h).status_code == 404)
+    check("в Mini App виден с нулём", any(p["id"] == stock_id and p["stock"] == 0 for p in client.get(f"{API}/telegram/products", headers=walker).json()))
+    paid = client.post(f"{API}/bot/orders", json={"platform": "telegram", "user_id": 7002, "user_name": "Оплатил", "payment_proof": "photo:x", "items": [{"article": "ST-1", "quantity": 1}]}, headers={**bot_h, "X-Idempotency-Key": "stock-bot-1"})
+    check("оплаченный в боте заказ принимается", paid.status_code == 201 and left() == -1, paid.text)
+
+    put_product(stock=None)
+    free = buy(5, "stock-key-3")
+    check("без учёта остатка ограничений нет", free.status_code == 201 and left() is None)
+    put_product(stock=10)
+    set_order(free.json()["id"], "cancelled")
+    check("отмена не добавляет то, что не списывалось", left() == 10)
+
+    print("Массовые действия и выгрузка")
+    ids = [after["1001"]["id"], after["T-2"]["id"]]
+    bulk = client.post(f"{API}/products/bulk", json={"ids": ids, "action": "publish"}, headers=admin_h)
+    check("публикация нескольких", bulk.status_code == 200 and bulk.json()["changed"] == 2 and all(p["is_active"] and p["documents_verified"] for p in client.get(f"{API}/products/admin/all", headers=admin_h).json() if p["id"] in ids), bulk.text)
+    check("скрытие нескольких", client.post(f"{API}/products/bulk", json={"ids": ids, "action": "hide"}, headers=admin_h).json()["changed"] == 2)
+    client.put(f"{API}/products/{ids[0]}", json={"description": "=1+1"}, headers=admin_h)
+    exported = client.get(f"{API}/products/export", headers=admin_h)
+    rows = list(load_workbook(io.BytesIO(exported.content)).worksheets[0].iter_rows(values_only=True))
+    total = len(client.get(f"{API}/products/admin/all", headers=admin_h).json())
+    check("выгрузка каталога", exported.status_code == 200 and sum(1 for r in rows[1:] if r[0]) == total)
+    round_trip = send_excel(exported.content).json()
+    check("выгрузка загружается обратно без изменений", round_trip["created"] == 0 and round_trip["updated"] == 0 and not round_trip["errors"], round_trip)
+    check("остаток из Excel", send_excel(excel(("ST-1", 7), header=("Артикул", "Остаток"))).json()["updated"] == 1 and left() == 7)
+    check("неверный остаток -> ошибка строки", len(send_excel(excel(("ST-1", "много"), header=("Артикул", "Остаток"))).json()["errors"]) == 1)
+    check("массовые действия закрыты без входа", client.post(f"{API}/products/bulk", json={"ids": ids, "action": "hide"}).status_code == 401 and client.get(f"{API}/products/export").status_code == 401)
+
+    print("Настройки")
+    check("QR ещё не загружен", client.get(f"{API}/settings/qr", headers=admin_h).status_code == 404)
+    qr = client.post(f"{API}/settings/qr", files={"file": ("qr.png", picture(size=(500, 500)))}, headers=admin_h)
+    check("QR загружается туда, где его ищут боты", qr.status_code == 204 and os.path.isfile(os.path.join(TMP, "qr-code.png")), qr.text)
+    check("QR виден в админке", client.get(f"{API}/settings/qr", headers=admin_h).headers["content-type"] == "image/png")
+    check("QR закрыт без входа", client.post(f"{API}/settings/qr", files={"file": ("qr.png", picture())}).status_code == 401)
+    check("QR удаляется", client.delete(f"{API}/settings/qr", headers=admin_h).status_code == 204 and client.get(f"{API}/settings/qr", headers=admin_h).status_code == 404)
+
+    def change(current, new):
+        return client.post(f"{API}/auth/change-password", json={"current_password": current, "new_password": new}, headers=admin_h).status_code
+
+    check("чужой пароль не меняет", change("wrong", "new-password-123") == 400)
+    check("короткий пароль отклоняется", change("correct-horse-battery", "short") == 422)
+    check("пароль меняется", change("correct-horse-battery", "new-password-123") == 204 and client.post(f"{API}/auth/login", json={"username": "boss", "password": "new-password-123"}).status_code == 200)
+    change("new-password-123", "correct-horse-battery")
 
     print("Защита входа")
     for _ in range(8):

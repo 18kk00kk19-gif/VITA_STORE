@@ -34,6 +34,8 @@ export interface Product {
   is_active: boolean;
   documents_verified: boolean;
   sizes: string[];
+  // null — остаток не ограничен
+  stock: number | null;
 }
 
 export interface TelegramUser {

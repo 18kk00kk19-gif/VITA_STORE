@@ -9,6 +9,8 @@ from app.db import get_db
 from app.models import Product, Category, Brand
 from app.schemas.catalog import (
     ProductAdminOut,
+    ProductBulkAction,
+    ProductBulkOut,
     ProductCreate,
     ProductImportOut,
     ProductOut,
@@ -130,6 +132,42 @@ def download_import_template():
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": 'attachment; filename="vita-store-products.xlsx"'},
     )
+
+
+@router.get("/export", dependencies=[Depends(require_admin)])
+def export_to_excel(db: Session = Depends(get_db)):
+    """Каталог в том же формате, что и импорт: можно поправить в Excel и загрузить обратно."""
+    return Response(
+        product_import.export_products(db),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="vita-store-catalog.xlsx"'},
+    )
+
+
+@router.post("/bulk", response_model=ProductBulkOut, dependencies=[Depends(require_admin)])
+def bulk_action(
+    data: ProductBulkAction,
+    background: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    """Публикует или скрывает сразу несколько товаров. Публикация подтверждает проверку документов."""
+    publish = data.action == "publish"
+    changed = []
+
+    for product in db.scalars(select(Product).where(Product.id.in_(data.ids))).all():
+        if publish and not (product.is_active and product.documents_verified):
+            product.is_active = product.documents_verified = True
+            changed.append(product)
+        elif not publish and product.is_active:
+            product.is_active = False
+            changed.append(product)
+
+    db.commit()
+
+    for product in changed:
+        schedule_vk_sync(product, db, background)
+
+    return ProductBulkOut(changed=len(changed))
 
 
 @router.post("/import", response_model=ProductImportOut, dependencies=[Depends(require_admin)])

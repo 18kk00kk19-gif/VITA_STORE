@@ -89,6 +89,8 @@ export interface Product {
   is_active: boolean;
   documents_verified: boolean;
   sizes: string[];
+  // null — учёт остатка выключен
+  stock: number | null;
   vk_id: number | null;
   vk_status: "off" | "pending" | "synced" | "error";
   vk_error: string | null;
@@ -105,6 +107,7 @@ export interface ProductCreate {
   category_id: number | null;
   brand_id: number | null;
   sizes: string[];
+  stock?: number | null;
 }
 
 export interface ProductUpdate {
@@ -120,6 +123,7 @@ export interface ProductUpdate {
   is_active?: boolean;
   documents_verified?: boolean;
   sizes?: string[];
+  stock?: number | null;
 }
 
 export interface VkStatus {
@@ -139,6 +143,15 @@ export interface VkImportResult {
 // ================================
 // ОБЩИЙ HTTP-ЗАПРОС
 // ================================
+
+class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number
+  ) {
+    super(message);
+  }
+}
 
 async function request<T>(
   path: string,
@@ -196,7 +209,7 @@ async function request<T>(
       // Ответ сервера не содержит JSON
     }
 
-    throw new Error(message);
+    throw new ApiError(message, response.status);
   }
 
   if (response.status === 204) {
@@ -394,13 +407,61 @@ export function importProducts(file: File, dryRun: boolean): Promise<ProductImpo
   return request(`/products/import?dry_run=${dryRun}`, { method: "POST", body });
 }
 
-export async function downloadImportTemplate(): Promise<void> {
-  const blob = await request<Blob>("/products/import/template");
+export function downloadImportTemplate(): Promise<void> {
+  return downloadFile("/products/import/template", "vita-store-products.xlsx");
+}
+
+// Весь каталог в формате импорта: можно поправить в Excel и загрузить обратно
+export function downloadCatalog(): Promise<void> {
+  return downloadFile("/products/export", "vita-store-catalog.xlsx");
+}
+
+// Публикация или скрытие сразу нескольких товаров
+export function bulkProducts(
+  ids: number[],
+  action: "publish" | "hide"
+): Promise<{ changed: number }> {
+  return request("/products/bulk", { method: "POST", body: JSON.stringify({ ids, action }) });
+}
+
+async function downloadFile(path: string, filename: string): Promise<void> {
+  const blob = await request<Blob>(path);
   const link = document.createElement("a");
   link.href = URL.createObjectURL(blob);
-  link.download = "vita-store-products.xlsx";
+  link.download = filename;
   link.click();
   window.setTimeout(() => URL.revokeObjectURL(link.href), 10_000);
+}
+
+// ================================
+// НАСТРОЙКИ
+// ================================
+
+export function changePassword(current: string, next: string): Promise<void> {
+  return request("/auth/change-password", {
+    method: "POST",
+    body: JSON.stringify({ current_password: current, new_password: next }),
+  });
+}
+
+// QR-код СБП, который показывают боты. null — ещё не загружен
+export async function getPaymentQr(): Promise<Blob | null> {
+  try {
+    return await request<Blob>("/settings/qr");
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) return null;
+    throw e;
+  }
+}
+
+export function uploadPaymentQr(file: File): Promise<void> {
+  const body = new FormData();
+  body.append("file", file);
+  return request("/settings/qr", { method: "POST", body });
+}
+
+export function deletePaymentQr(): Promise<void> {
+  return request("/settings/qr", { method: "DELETE" });
 }
 
 // ================================

@@ -314,3 +314,22 @@
 }
 
 .size-chip.active { color: #fff; background: #385b43; border-color: #385b43; }
+
+/* Остатки */
+.product-card.sold-out .product-image img { opacity: 0.45; }
+.sold-out-badge {
+  position: absolute;
+  bottom: 8px;
+  left: 8px;
+  z-index: 1;
+  padding: 4px 9px;
+  border-radius: 10px;
+  background: #fff;
+  color: #a33f3f;
+  font-size: 11px;
+  font-weight: 600;
+}
+.stock-warning { color: #b06a1c !important; font-size: 13px; }
+.add-button:disabled,
+.stepper button:disabled,
+.primary-button:disabled { opacity: 0.45; }

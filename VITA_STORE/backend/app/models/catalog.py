@@ -1,7 +1,7 @@
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import JSON, BigInteger, Boolean, DateTime, ForeignKey, Numeric, String, Text, func
+from sqlalchemy import JSON, BigInteger, Boolean, DateTime, ForeignKey, Integer, Numeric, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base
@@ -48,6 +48,9 @@ class Product(Base):
 
     # Доступные размеры (для одежды и обуви). Пусто — товар без размера.
     sizes: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+
+    # Остаток на складе. Пусто — учёт выключен, меньше нуля — продано больше, чем было.
+    stock: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     # Связь с ВК Маркетом: id товара в Маркете и состояние синхронизации
     # off — не в Маркете, pending — отправляется, synced — в Маркете, error — ошибка
